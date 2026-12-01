@@ -12,17 +12,32 @@ A local Markdown reader for long AI-generated answers, built for active reading,
 
 ## English
 
-### Why AnswerLens?
+### AI can write faster than you can read
 
-AI can generate a detailed explanation in seconds. Understanding it takes much longer.
+Ask ChatGPT one question and you get an essay. Ask about a sentence in that essay and you get another essay. By the third follow-up, the formula you originally wanted to understand is several screens away.
 
-When studying a mathematical proof, reading an unfamiliar technical concept, or working through a long explanation, you rarely read from beginning to end without questions. You need to revisit earlier sections, ask about individual steps, and keep track of what you actually understand.
+Sound familiar? You're not alone. People on r/ChatGPT have described the same frustrations:
 
-A linear chat thread makes that difficult: every follow-up pushes the original answer further away, and there is no dedicated reading-progress tracker.
+- [“ChatGPT's answers too long, verbose and a lot of noises”](https://www.reddit.com/r/ChatGPT/comments/1s7ij9h/chatgpts_answers_too_long_verbose_and_a_lot_of/) — even reading and scrolling through an answer can become work in itself.
+- [“Why do GPT responses feel exhausting even when they're right?”](https://www.reddit.com/r/ChatGPT/comments/1sl80c0/why_do_gpt_responses_feel_exhausting_even_when/) — a well-formatted answer isn't necessarily an easy one to think through.
+- [“ChatGPT really needs conversation ‘markers’ or better UI navigation”](https://www.reddit.com/r/ChatGPT/comments/1tg1bvd/chatgpt_really_needs_conversation_markers_or/) — a few follow-ups later, finding the original explanation becomes a scrolling exercise.
 
-**AnswerLens turns a chat response into a document you can study at your own pace.** It keeps the original text, your questions, AI replies, and reading progress connected.
+Of course, you can ask ChatGPT to be more concise. But what if you actually **want** a detailed explanation? A mathematical proof or a technical concept cannot always be reduced to three bullet points.
 
-It complements your existing ChatGPT workflow rather than replacing it. There is no separate AI API key to configure.
+The problem is not just how much AI writes. It's that a linear chat is a poor reading environment for complex material. Chat history records what was said, not what you have read, understood, or still need to ask about.
+
+### Enter AnswerLens
+
+**ChatGPT generates the answer. AnswerLens helps you work through it.**
+
+Instead of treating every answer as another message in a conversation, AnswerLens treats it as a document you can study at your own pace.
+
+- Know what you have already read and where to resume.
+- Attach a question to the exact sentence or equation that confused you.
+- Collect questions without interrupting your reading, then ask them together.
+- Explore follow-up answers recursively, without losing the original context.
+
+Keep using the ChatGPT interface and model you already prefer. AnswerLens is a companion reader, not another AI chatbot. No separate AI API key is required.
 
 ### How it works
 
@@ -150,17 +165,32 @@ AnswerLens is an independent fork of [Plannotator](https://github.com/backnotpro
 
 ## 简体中文
 
-### 为什么做 AnswerLens？
+### GPT 写得太快了，人却读不了那么快
 
-AI 几秒钟就能生成一篇很长的解释，但人真正理解它，往往需要很久。
+问 GPT 一个问题，它给你一篇小论文。对其中一个公式追问，又得到一篇小论文。追问三轮之后，最初想弄懂的公式已经被推到了好几屏之外。
 
-尤其是在读数学证明、技术文档或学习陌生概念时，你不太可能从头到尾一次看懂。你需要反复回顾前文，追问某个公式或推导，并记住自己究竟读到了哪里、还有哪些地方没弄明白。
+这并不只是我一个人的感受。Reddit 上的 r/ChatGPT 也有不少类似的吐槽：
 
-但传统聊天界面是线性的：追问几轮，原回答就被推到了很远的地方。想继续阅读时，还得重新找原文、找对应的回复。
+- [ChatGPT 的回答太长、太啰嗦，噪声太多](https://www.reddit.com/r/ChatGPT/comments/1s7ij9h/chatgpts_answers_too_long_verbose_and_a_lot_of/)：光是阅读和滚动，就已经很耗费精力。
+- [为什么 GPT 的回答即使是对的，读起来也这么累？](https://www.reddit.com/r/ChatGPT/comments/1sl80c0/why_do_gpt_responses_feel_exhausting_even_when/)：排版清晰不等于容易理解，更不等于容易思考。
+- [ChatGPT 真的需要更好的对话标记和导航](https://www.reddit.com/r/ChatGPT/comments/1tg1bvd/chatgpt_really_needs_conversation_markers_or/)：追问几次之后，回顾原回答就变成了不断向上翻找。
 
-**AnswerLens 把 AI 的长回答变成可以持续阅读、批注和深入追问的文档。** 原文、阅读进度、疑问及其回复始终关联在一起。
+当然，可以在自定义指令里要求 GPT 少说一点。但如果你本来就需要一份详细的回答呢？数学证明、论文讲解、复杂的技术概念，并不总能压缩成三条 bullet points。
 
-它不是新的 AI 聊天客户端，而是现有 ChatGPT 工作流的补充。不需要额外配置 AI API Key，也不需要放弃已经习惯的网页端。
+**问题不只是 AI 写得太多，而是聊天界面并不适合深度阅读。** 聊天记录能告诉你 AI 说过什么，却很难告诉你哪些内容已经读过、哪些已经理解、哪些疑问还没解决。
+
+### 所以有了 AnswerLens
+
+**ChatGPT 负责生成回答，AnswerLens 帮你真正读懂回答。**
+
+AnswerLens 不再把长回答仅仅当作聊天记录中的一条消息，而是把它当作一份可以慢慢消化的文档。
+
+- 记录阅读进度，不用每次重新寻找自己读到了哪里。
+- 把疑问直接挂在看不懂的句子、公式或章节上。
+- 边读边积累问题，集中追问，而不是频繁打断思路。
+- 对回复继续递归追问，同时保留返回原文的路径。
+
+它不是另一个 AI 聊天客户端，而是现有 ChatGPT 工作流的补充。你仍然可以使用熟悉的网页端和模型，无需额外配置 AI API Key。
 
 ### 使用流程
 
