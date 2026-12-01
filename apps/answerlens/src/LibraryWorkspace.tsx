@@ -175,7 +175,7 @@ export function LibraryWorkspace({t, documents, folders, onChange}: LibraryData 
         <button disabled={busy} onClick={()=>void batch(visibleSelection,{op:'archive',archived:!archived})}>{t(archived?'恢复到阅读库':'归档')}</button>
         <button onClick={()=>{setSelected([]);setAnchor('');}}>{t('取消')}</button>
       </div>}
-      <LibraryList t={t} documents={visible} folders={folders} currentId="" onChange={onChange}
+      <LibraryList t={t} sequenceDocuments={documents} documents={visible} folders={folders} currentId="" onChange={onChange}
         desktop={{selected:visibleSelection,archived,select:(id,range)=>{
           const first=visible.findIndex(item=>item.id===anchor), last=visible.findIndex(item=>item.id===id);
           if(range && first>=0) setSelected(visible.slice(Math.min(first,last),Math.max(first,last)+1).map(item=>item.id));

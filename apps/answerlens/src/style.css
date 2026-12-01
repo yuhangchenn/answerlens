@@ -585,3 +585,40 @@ button.linked-reply {
   .answer-document [data-doc-text-root] [data-math-tex][data-answerlens-math-unread] { color: var(--al-read); }
   .answer-document .math-block.annotation-highlight.comment::before { display: none; }
 }
+
+.pdf-pane-scroll { overscroll-behavior: contain; }
+.pdf-page { width: 100%; background: white; color: #29313d; margin-block-end: 12px; }
+.pdf-page canvas { display: block; width: 100%; height: auto; }
+
+.chapter-navigation { max-width: 880px; margin: 30px auto 0; border-top: 1px solid var(--al-border); padding-top: 18px; }
+.chapter-navigation nav { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.chapter-navigation nav a { color: var(--al-accent); overflow-wrap: anywhere; }
+.chapter-navigation nav a:hover { text-decoration: underline; }
+.sequence-picker { display: grid; gap: 6px; }
+.sequence-picker input { min-width: 0; padding: 6px; background: var(--al-bg); color: inherit; border: 1px solid var(--al-border); border-radius: 5px; }
+.sequence-candidates { display: grid; max-height: 160px; overflow: auto; }
+
+.answer-outline:has(.relation-graph) { display:flex; flex-direction:column; }
+.answer-outline:has(.relation-graph) .outline-scroll { min-height:0; flex:1 1 auto; }
+@media (min-width:761px) {
+  .outline-shell[data-expanded="true"] > .answer-outline:has(.relation-graph) { height:calc(100dvh - 68px); }
+}
+@media (max-width:760px) {
+  .answer-outline .relation-graph > div { max-height:72px; }
+}
+.relation-graph { flex:none; border-top:1px solid var(--al-border); padding:6px 8px; }
+.relation-graph > button { width:100%; text-align:start; border:0; }
+.relation-graph > div { max-height:32vh; overflow:auto; }
+.relation-graph a { display:block; padding:5px; color:inherit; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.relation-graph a[aria-current] { font-weight:700; background:color-mix(in srgb,currentColor 12%,transparent); }
+.notes-panel:has(.equation-reader) > :not(.equation-reader):not(.panel-resize) { visibility:hidden; }
+.notes-panel > .equation-reader { position:absolute; inset:12px; z-index:2; background:var(--al-panel); }
+.equation-reference { text-decoration:underline dotted; text-underline-offset:3px; }
+
+.answerlens-shell { --al-link: #a88bfa; }
+.answerlens-shell a.equation-reference:any-link,
+.answerlens-shell a.equation-reference:any-link *,
+.answerlens-shell .answer-document [data-doc-text-root] a.equation-reference:any-link::highlight(answerlens-unread),
+.answerlens-shell .answer-document [data-doc-text-root] a.equation-reference:any-link *::highlight(answerlens-unread) {
+  color: var(--al-link) !important;
+}

@@ -88,7 +88,10 @@ export class ReaderStore {
     const folder = join(this.stateRoot, 'backups'); mkdirSync(folder, { recursive: true, mode: 0o700 });
     atomicJson(join(folder, id + '-' + kind + '-' + Date.now() + '-' + randomUUID().slice(0,8) + '.json'), value);
   }
-  register(input: string, clipboard = false, options: {folderId?: unknown; title?: unknown} = {}): string {
+  register(input: string, clipboard = false, options: {folderId?: unknown; title?: unknown; previousDocumentId?: unknown} = {}): string {
+    return this.withIndex(()=>this.registerIndexed(input,clipboard,options));
+  }
+  private registerIndexed(input: string, clipboard: boolean, options: {folderId?: unknown; title?: unknown; previousDocumentId?: unknown}): string {
     let source = '', title = '剪贴板回答', originalPath: string | null = null;
     if (clipboard) source = input;
     else {
@@ -114,13 +117,30 @@ export class ReaderStore {
     if (this.root !== localArchive() && !existsSync(dirname(this.root))) throw new ReaderError(503, '归档文件夹不可用');
     mkdirSync(this.root, { recursive: true });
     this.recoverLibrary();
-    const folderId = options.folderId ?? null;
+    let previousDocumentId: string | undefined;
+    if (options.previousDocumentId !== undefined) {
+      if (!clipboard || typeof options.previousDocumentId !== 'string')
+        throw new ReaderError(400,'请选择独立文档');
+      previousDocumentId = options.previousDocumentId;
+      this.sequenceRoot(previousDocumentId);
+      if (this.sequenceIds(previousDocumentId).nextId)
+        throw new ReaderError(409,'请先解除已有的前后篇关系');
+    }
+    const folderId = previousDocumentId
+      ? this.archiveIndex().documentsById.get(previousDocumentId)?.folderId ?? null
+      : options.folderId ?? null;
     if (folderId !== null && !this.folders().some(folder=>folder.id===folderId)) throw new ReaderError(400,'文件夹不存在');
     const customTitle = options.title === undefined || options.title === '' ? undefined : this.validTitle(options.title);
     const id = new Date().toISOString().replace(/[:.]/g, '-').slice(0,19) + '_' + randomUUID().slice(0,8);
-    const folder = join(this.root, id); mkdirSync(folder, { mode: 0o700 });
-    writeFileSync(join(folder, 'source.md'), normalizeMarkdown(source), { mode: 0o600 });
-    atomicJson(join(folder, 'document.json'), { version: 1, title, customTitle, folderId, originalPath, createdAt: new Date().toISOString() });
+    const stage = join(this.root,'.stage-'+randomUUID());
+    mkdirSync(stage,{mode:0o700});
+    try {
+      writeFileSync(join(stage,'source.md'), normalizeMarkdown(source), {mode:0o600});
+      atomicJson(join(stage,'document.json'), {
+        version:1,title,customTitle,folderId,originalPath,previousDocumentId,createdAt:new Date().toISOString(),
+      });
+      renameSync(stage,join(this.root,id));
+    } finally {rmSync(stage,{recursive:true,force:true});}
     return id;
   }
   private source(id: string, expected?: string) {
@@ -236,12 +256,13 @@ export class ReaderStore {
     childrenById: Map<string,Set<string>>;
     documentsByFolder: Map<string|null,Set<string>>;
   };
+  private sequenceNext?: Map<string,string>;
   private indexing=false;
   private withIndex<T>(operation:()=>T):T {
     if (this.indexing) return operation();
     this.indexing=true;
     try { return operation(); }
-    finally { this.index=undefined; this.indexing=false; }
+    finally { this.index=undefined; this.sequenceNext=undefined; this.indexing=false; }
   }
   protected scanArchive() {
     return readdirSync(this.root,{withFileTypes:true});
@@ -264,6 +285,7 @@ export class ReaderStore {
   private updateIndex(id:string,meta?:any) {
     const index=this.index;
     if (!index) return;
+    this.sequenceNext=undefined;
     const group = (value:any,create:boolean) => {
       const map:Map<string|null,Set<string>> = value.kind==='reply' ? index.childrenById : index.documentsByFolder;
       const key = value.kind==='reply' ? value.parentDocumentId : value.folderId ?? null;
@@ -364,18 +386,109 @@ export class ReaderStore {
     return {replies: this.readReplies(id)};
   }
 
+  graph(id:string) {
+    return this.withIndex(()=>{
+      const index=this.archiveIndex();
+      if (!index.documentsById.has(id)) throw new ReaderError(404,'文档不存在');
+      const nodes:{id:string;title:string}[]=[];
+      const edges:{from:string;to:string;kind:'sequence'|'reply'}[]=[];
+      const seen=new Set([id]);
+      for (const current of seen) {
+        const meta=index.documentsById.get(current);
+        nodes.push({id:current,title:this.documentTitle(meta,this.source(current).markdown)});
+        const {previousId,nextId}=this.sequenceIds(current);
+        if (previousId) {
+          edges.push({from:previousId,to:current,kind:'sequence'});
+          seen.add(previousId);
+        }
+        if (nextId) seen.add(nextId);
+        if (meta.kind==='reply' && index.documentsById.has(meta.parentDocumentId)) {
+          edges.push({from:meta.parentDocumentId,to:current,kind:'reply'});
+          seen.add(meta.parentDocumentId);
+        }
+        for (const child of index.childrenById.get(current) ?? []) seen.add(child);
+      }
+      return {nodes,edges};
+    });
+  }
   document(id:string) { return this.withIndex(()=>this.documentIndexed(id)); }
   private documentIndexed(id:string) {
     const {folder,markdown,documentHash} = this.source(id);
     const metadata = this.json(folder,'document.json');
     return { id,markdown,documentHash,title:this.documentTitle(metadata,markdown),
-      ancestors:this.ancestors(id),annotations:this.annotations(id).snapshot,progress:this.progress(id),replies:this.readReplies(id) };
+      ancestors:this.ancestors(id),sequence:this.sequence(id),annotations:this.annotations(id).snapshot,progress:this.progress(id),replies:this.readReplies(id) };
   }
   private documentTitle(metadata: {title?: string; customTitle?: string} | null, markdown: string) {
     if (metadata?.customTitle) return metadata.customTitle;
     const title = metadata?.title;
     if (title && title !== 'source.md' && title !== '剪贴板回答') return title;
     return /^#{1,6}\s+(.+)$/m.exec(markdown)?.[1]?.replace(/^\*\*|\*\*$/g,'') || '阅读回答';
+  }
+  private sequenceRoot(id:string) {
+    this.managedFolder(id);
+    const index = this.archiveIndex().documentsById;
+    if (!index.has(id) || index.get(id)?.kind === 'reply') throw new ReaderError(400,'请选择独立文档');
+  }
+  private sequenceIds(id:string) {
+    const index = this.archiveIndex().documentsById;
+    const meta = index.get(id);
+    if (!meta || meta.kind === 'reply') return {};
+    const previous = meta.previousDocumentId;
+    const previousId = typeof previous === 'string' && previous !== id &&
+      index.has(previous) && index.get(previous)?.kind !== 'reply' ? previous : undefined;
+    if (!this.sequenceNext) {
+      this.sequenceNext = new Map();
+      for (const [other,candidate] of index) {
+        const prior = candidate.previousDocumentId;
+        if (typeof prior !== 'string' || prior === other || candidate.kind === 'reply') continue;
+        const already = this.sequenceNext.get(prior);
+        if (!already || other < already) this.sequenceNext.set(prior,other);
+      }
+    }
+    return {previousId,nextId:this.sequenceNext.get(id)};
+  }
+  private sequence(id:string) {
+    const {previousId,nextId} = this.sequenceIds(id);
+    const entry = (neighbor?:string) => {
+      if (!neighbor) return undefined;
+      try {
+        const {markdown} = this.source(neighbor);
+        return {id:neighbor,title:this.documentTitle(this.archiveIndex().documentsById.get(neighbor),markdown)};
+      } catch {return undefined;}
+    };
+    return {previous:entry(previousId),next:entry(nextId)};
+  }
+  private updateSequence(id:string, action:{direction:unknown; targetId:unknown}) {
+    this.sequenceRoot(id);
+    const {direction,targetId} = action;
+    if ((direction !== 'previous' && direction !== 'next') ||
+        (targetId !== null && typeof targetId !== 'string')) throw new ReaderError(400,'阅读库操作无效');
+    const current = this.sequenceIds(id);
+    let successor = id;
+    let predecessor: string | undefined;
+    if (typeof targetId !== 'string') {
+      if (direction === 'next') {
+        if (!current.nextId) return;
+        successor = current.nextId;
+      }
+    } else {
+      this.sequenceRoot(targetId);
+      successor = direction === 'next' ? targetId : id;
+      predecessor = direction === 'next' ? id : targetId;
+      const currentPrevious = this.sequenceIds(successor).previousId;
+      if (currentPrevious === predecessor && this.sequenceIds(predecessor).nextId === successor) return;
+      if (currentPrevious || this.sequenceIds(predecessor).nextId)
+        throw new ReaderError(409,'请先解除已有的前后篇关系');
+      const seen = new Set([successor]);
+      for (let cursor:string | undefined = predecessor; cursor; cursor = this.sequenceIds(cursor).previousId) {
+        if (seen.has(cursor)) throw new ReaderError(400,'前后篇关系不能形成循环');
+        seen.add(cursor);
+      }
+    }
+    const folder = this.managedFolder(successor);
+    const meta = {...this.json(folder,'document.json'),previousDocumentId:predecessor};
+    atomicJson(join(folder,'document.json'),meta);
+    this.updateIndex(successor,meta);
   }
   private ancestors(id:string) {
     const path = [], seen = new Set([id]);
@@ -507,7 +620,9 @@ export class ReaderStore {
   private manageDocumentIndexed(id:string,action:any) {
     this.recoverLibrary();
     const folder = this.managedFolder(id);
-    if (action?.op === 'delete') {
+    if (action?.op === 'sequence') {
+      this.updateSequence(id,action);
+    } else if (action?.op === 'delete') {
       for (const child of this.descendants(id)) this.removeIndexedDocument(child);
       this.removeIndexedDocument(id);
     } else {
@@ -562,7 +677,7 @@ export class ReaderStore {
           const snapshot=this.json(this.folder(key),'annotations.json')?.snapshot;
           return count+[...(snapshot?.annotations ?? []),...(snapshot?.codeAnnotations ?? [])].filter(a=>a.text || a.comment).length;
         },0);
-        return {id,createdAt:meta?.createdAt,lastOpenedAt:meta?.lastOpenedAt,questionCount,replyCount:descendants.length,readPercent:this.libraryReadPercent(folder,documentHash),archived:meta?.archived === true,folderId:meta?.folderId ?? null,title:this.documentTitle(meta,markdown)}; } catch {return null;} }).filter(Boolean);
+        return {id,...this.sequenceIds(id),createdAt:meta?.createdAt,lastOpenedAt:meta?.lastOpenedAt,questionCount,replyCount:descendants.length,readPercent:this.libraryReadPercent(folder,documentHash),archived:meta?.archived === true,folderId:meta?.folderId ?? null,title:this.documentTitle(meta,markdown)}; } catch {return null;} }).filter(Boolean);
   }
   asset(id: string, requested: string) {
     const folder = this.folder(id), metadata = this.json(folder,'document.json');

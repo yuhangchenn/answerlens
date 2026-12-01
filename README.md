@@ -69,6 +69,28 @@ Each reply remains associated with the passage that prompted it. You can revisit
 
 ### Install
 
+#### Install with an AI agent
+
+Already using Codex, Claude Code, or another agent with access to your Mac? Give it this repository URL or copy the prompt below. Let your agent handle the setup instead of following the terminal instructions yourself.
+
+```text
+Install and configure AnswerLens on my Mac:
+https://github.com/yuhangchenn/answerlens
+
+Check compatibility, install the latest prebuilt release, and
+verify that it works. Set up a macOS Shortcut and a global
+keyboard shortcut to import my clipboard. Keep my existing
+data and settings, and show me how to start reading.
+```
+
+**For installation agents:** Check macOS and CPU architecture first. Download the matching release from the official GitHub Releases page and verify the archive against `SHA256SUMS`. Install the executable at `~/.local/bin/answerlens` without requiring sudo. Verify it with `~/.local/bin/answerlens --version` and `~/.local/bin/answerlens library --no-open`. Preserve any existing archive and settings.
+
+For the clipboard workflow, create a macOS Shortcut with a **Run Shell Script** action that runs `"$HOME/.local/bin/answerlens" clipboard`. Help the user assign an available keyboard shortcut (e.g. ⌘⇧L); if you cannot configure Shortcuts directly, provide the few remaining UI steps. Ask before changing existing shortcuts or security settings. Do not disable Gatekeeper or read the user's clipboard during installation.
+
+Once configured, the everyday workflow is simply: **Copy an AI answer → press the shortcut → start reading.**
+
+#### Manual installation
+
 The current prebuilt release targets Apple silicon Macs (arm64). Download the [latest release](https://github.com/yuhangchenn/answerlens/releases/latest). For v0.3.0, extract the downloaded archive in Terminal and launch the library:
 
 ```sh
@@ -212,6 +234,27 @@ AI 几秒钟就能生成一篇很长的解释，但人真正理解它，往往�
 这正是 AnswerLens 想解决的问题：**让阅读由知识点和理解进度组织，而不是由 AI 消息的生成顺序组织。**
 
 ### 安装（Apple 芯片 Mac）
+
+#### 让 AI Agent 帮你安装
+
+如果你已经在用 Codex、Claude Code 或其他能够操作本机的 Agent，可以直接把本仓库链接发给它，或者复制下面的提示词。不必自己研究终端命令和快捷指令。
+
+```text
+帮我在 Mac 上安装并配置 AnswerLens：
+https://github.com/yuhangchenn/answerlens
+
+检查兼容性，安装最新的预编译发行版并验证运行。
+帮我配置读取剪贴板的 macOS 快捷指令和全局快捷键，
+保留已有数据与设置，最后告诉我如何开始阅读。
+```
+
+**给安装 Agent 的说明：** 先检查 macOS 系统和 CPU 架构，从官方 GitHub Releases 下载匹配的发行包，并通过 `SHA256SUMS` 校验。将可执行文件安装到 `~/.local/bin/answerlens`，无需 sudo。使用 `~/.local/bin/answerlens --version` 和 `~/.local/bin/answerlens library --no-open` 验证运行，保留已有归档和设置。
+
+创建一个 macOS 快捷指令，添加「运行 Shell 脚本」操作，执行 `"$HOME/.local/bin/answerlens" clipboard`。协助用户设置不冲突的键盘快捷键（如 ⌘⇧L）。如果无法直接操作快捷指令 App，则说明剩余的几个手动步骤。修改现有快捷键或安全设置前征得用户同意，不要关闭 Gatekeeper，也不要在安装时读取用户的剪贴板。
+
+配置完成后，日常使用只需：**复制 AI 回答 → 按下快捷键 → 开始阅读。**
+
+#### 手动安装
 
 目前提供 Apple silicon（arm64）Mac 的预编译版本。前往 [Releases](https://github.com/yuhangchenn/answerlens/releases/latest) 下载。以 v0.3.0 为例，在终端中进入下载文件所在目录，解压并启动：
 
