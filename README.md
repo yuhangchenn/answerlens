@@ -1,10 +1,17 @@
 # AnswerLens
 
-AnswerLens is a local Markdown reader for AI answers. It renders equations, tracks which passages you have read, and lets you attach questions and imported replies to the original text.
+AnswerLens is a Mac reader for long AI-generated answers. In a chat thread, a follow-up can push the original explanation far up the page. When you return to a tricky sentence or formula, you have to scroll back and work out which reply went with it. AnswerLens keeps the answer, your questions, and the replies together.
+
+## Read, ask, and follow up
+
+1. **Read by section.** Paste the answer as Markdown or open a file. Equations render in place. Use the outline to jump between sections and mark passages or whole sections as read.
+2. **Ask about a specific passage.** Select a sentence or equation and write your question. Choose which questions to send and how much detail you want. Copy a single prompt with the original excerpts and LaTeX, then paste it into the same ChatGPT conversation.
+3. **Read the follow-up beside the original.** Import the reply to match it to your questions. Clicking a question highlight opens the reply in the right pane. Opening a reply from the question list jumps the reader back to the original passage.
+4. **Resume later.** Reopen a document with your reading progress, annotations, and replies in place. Organize documents with folders and archiving. Set the interface and requested reply languages independently.
 
 ## Install on an Apple silicon Mac
 
-Extract the release archive and run the included executable from Terminal.
+Download the [Apple silicon release](https://github.com/yuhangchenn/answerlens/releases/tag/v0.1.0), then extract it and run the included executable from Terminal.
 
 ```sh
 tar -xzf answerlens-v0.1.0-macos-arm64.tar.gz
@@ -21,12 +28,6 @@ install -m 755 answerlens "$HOME/.local/bin/answerlens"
 ```
 
 Use `answerlens open "/path/to/notes.md"` for a Markdown file, or paste a response on the library page. The executable embeds the reader and opens it in your default browser. This release uses an ad-hoc signature, with no Developer ID signature or Apple notarization.
-
-## Read and annotate
-
-- Select a passage to mark it as read or unread, or to attach a question.
-- Copy selected questions at one of five detail levels. Paste the prompt into the original chat, then import the answer to match its replies to your questions.
-- Organize documents into folders, archive them, or permanently delete the managed copy. Use Settings to switch appearance, change reading colors, or choose interface and reply languages independently.
 
 ## Data
 
