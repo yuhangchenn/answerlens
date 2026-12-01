@@ -6,10 +6,6 @@
 
 AnswerLens is a Mac reader for long AI-generated answers. In a chat thread, a follow-up can push the original explanation far up the page. When you return to a tricky sentence or formula, you have to scroll back and work out which reply went with it. AnswerLens keeps the answer, your questions, and the replies together.
 
-## Read side by side
-
-Drag a heading from the outline into the right pane to reopen the full document at that section. Drag a parent title from the breadcrumb trail to read an earlier document in the same pane. The main text stays where you left it. AnswerLens restores the right pane and its scroll position when you reopen the document.
-
 ## Read, ask, and follow up
 
 1. **Read by section.** Paste the answer as Markdown or open a file. Equations render in place. Use the outline to jump between sections and mark passages or whole sections as read.
@@ -17,6 +13,7 @@ Drag a heading from the outline into the right pane to reopen the full document 
 3. **Read the follow-up beside the original.** Import the reply to match it to your questions. Clicking a question highlight opens the reply in the right pane. Opening a reply from the question list jumps the reader back to the original passage.
 4. **Follow up recursively.** Choose **Read and follow up** to open a reply in the full reader. Ask new questions about that reply and use the breadcrumbs to return to an earlier document. Mark questions as resolved when you’re satisfied.
 5. **Resume later.** Reopen a document with your reading progress, annotations, and replies in place. Organize documents with folders and archiving. Set the interface and requested reply languages independently.
+6. **Review in split view.** Drag a heading from the outline into the right pane to reopen the full document at that section. Drag a parent title from the breadcrumb trail to read an earlier document in the same pane. The main text stays where you left it. AnswerLens restores the right pane and its scroll position when you reopen the document.
 
 ## Install on an Apple silicon Mac
 
@@ -67,10 +64,6 @@ AnswerLens is an independent fork of Plannotator v0.29.8. It uses upstream Markd
 
 AnswerLens 是一个面向 Mac 的长篇 AI 回答阅读器。在聊天网页里，追问几轮后，原回答常常被推到很上面。想回看某句话或公式时，还要找它对应的回复。AnswerLens 把原文、你的疑问和 AI 的回复关联在一起，方便边读边问。
 
-### 分屏阅读
-
-把左侧目录项拖到右栏，即可打开当前文档全文并定位到该节。想回顾前面的回答时，把顶部路径里的父文档标题拖到右栏即可。主栏停在原来的位置，重开文档时也会恢复右栏内容和滚动位置。
-
 ### 阅读与追问
 
 1. **按章节阅读。** 粘贴 Markdown 或打开文件。公式会直接渲染，可以用目录跳转，并把选中的段落或整个章节标为已读。
@@ -78,6 +71,7 @@ AnswerLens 是一个面向 Mac 的长篇 AI 回答阅读器。在聊天网页里
 3. **对照原文看回复。** 导入 AI 的回复后，AnswerLens 会将其关联到对应的疑问。点击正文高亮可在右栏预览。从疑问列表打开回复时，正文会跳到对应段落。
 4. **继续追问回复。** 点击「深入阅读」可把回复打开为完整文档，在其中选中文字并提出下一层问题。通过顶部面包屑返回原文或任一上层回复。看懂后，可以手动将疑问标为已解决。
 5. **稍后接着读。** 阅读进度、批注和回复会保存。阅读库支持文件夹和归档。界面语言和提示词要求的回复语言可以分别设置。
+6. **分屏回顾。** 把左侧目录项拖到右栏，即可打开当前文档全文并定位到该节。想回顾前面的回答时，把顶部路径里的父文档标题拖到右栏即可。主栏停在原来的位置，重开文档时也会恢复右栏内容和滚动位置。
 
 ### 在 Apple 芯片 Mac 上安装
 
