@@ -15,7 +15,7 @@ test.skipIf(!hasDom)('native AnswerLens renders KaTeX and restored notes, edits/
   Object.defineProperty(globalThis,'CSS',{configurable:true,value:{highlights:new Map(),supports:()=>true,escape:oldCSS.escape.bind(oldCSS)}});
   const calls:any[]=[],copied:string[]=[];
   const markdown='## 理解一条回答\n\n这是需要理解的段落，含 $j$。\n\n$$\n\\frac{M}{\\varepsilon} + \\boxed{\\pi = \\pi P}\n$$\n\n### 子章节\n\n子章节正文。\n\n## 下一节\n\n下一节正文。';
-  const state:any={id:'sample',title:'理解一条回答',markdown,documentHash:'a'.repeat(64),
+  const state:any={id:'sample',title:'理解一条回答',ancestors:[{id:'grandparent',title:'上层文档'},{id:'parent',title:'父文档'}],markdown,documentHash:'a'.repeat(64),
     annotations:{annotations:[{id:'note-1',type:'COMMENT',blockId:'block-1',quoteBlockIds:['block-1','block-2'],originalText:'需要理解',text:'原来保存的疑问',startOffset:2,endOffset:6,createdA:1}],codeAnnotations:[]},
     replies:[{id:'reply-1',questionId:'note-1',title:'示例回复',body:'这是回复正文。'},
       {id:'reply-2',questionId:'note-1',title:'第二条回复',body:'另一条回复正文。'}],
@@ -30,6 +30,10 @@ test.skipIf(!hasDom)('native AnswerLens renders KaTeX and restored notes, edits/
       const action=JSON.parse(init.body);
       if(action.op==='archive') library.documents[1].archived=action.archived;
       result=library;
+    }
+    else if (url.pathname.endsWith('/documents/parent') || url.pathname.endsWith('/documents/grandparent')) {
+      const id = url.pathname.split('/').at(-1);
+      result = {id,title:id === 'parent' ? '父文档' : '上层文档',markdown:'## 父文档原文',documentHash:id};
     }
     else if(url.pathname.endsWith('/reply-source-doc')) result={markdown:'## [AL:sample:note-1] 归档回复\n\n归档正文'};
     else if(url.pathname.endsWith('/progress')) {
@@ -55,6 +59,32 @@ test.skipIf(!hasDom)('native AnswerLens renders KaTeX and restored notes, edits/
     expect(host.textContent).toContain('AnswerLens');expect(host.querySelector('.katex')).not.toBeNull();
     expect(host.querySelector('.note-card')?.textContent).toContain('原来保存的疑问');
     expect(host.querySelectorAll('.note-context .note-quote .katex')).toHaveLength(2);
+    const displayMath = host.querySelector<HTMLElement>('.answer-document .katex-display')!;
+    const fittedMath = displayMath.querySelector<HTMLElement>('.katex')!;
+    const visualMath = fittedMath.querySelector<HTMLElement>('.katex-html')!;
+    const widthOfMath = visualMath.getBoundingClientRect;
+    const testMathStyle = document.createElement('style');
+    testMathStyle.textContent = '.katex-display > .katex { font-size: 20px; }';
+    document.head.append(testMathStyle);
+    let mathWidth = 101;
+    Object.defineProperty(displayMath, 'clientWidth', {configurable:true, get:()=>mathWidth});
+    visualMath.getBoundingClientRect = () => new DOMRect(0, 0, 200, 80);
+    const resizeMath = () => act(async()=>{
+      window.dispatchEvent(new Event('resize'));
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+    });
+    try {
+      await resizeMath();
+      expect(fittedMath.style.fontSize).toBe('10px');
+      mathWidth = 240;
+      await resizeMath();
+      expect(fittedMath.style.fontSize).toBe('');
+    } finally {
+      Reflect.deleteProperty(displayMath,'clientWidth');
+      visualMath.getBoundingClientRect = widthOfMath;
+      testMathStyle.remove();
+    }
+
     const replyButtons = () => [...host!.querySelectorAll<HTMLButtonElement>('button.linked-reply')];
     const overview = () => host!.querySelector<HTMLElement>('.notes-overview')!;
     const replyReader = () => host!.querySelector('.notes-panel > .reply-reader');
@@ -130,7 +160,7 @@ test.skipIf(!hasDom)('native AnswerLens renders KaTeX and restored notes, edits/
     expect(leftShell?.querySelector('.reading-library .left-panel-item[aria-current="page"]')).not.toBeNull();
     expect(leftShell?.querySelector('.reading-library .left-panel-item[aria-current="page"]')?.getAttribute('title')).toBe('已读 0%');
     expect(leftShell?.querySelector('.reading-library a[href="/reader/reply-source-doc"]')?.getAttribute('title')).toBe('已读 50%');
-    const libraryButton = (label: string) => [...leftShell!.querySelectorAll('button')].find(button=>button.textContent===label)!;
+    const libraryButton = (label: string) => [...leftShell!.querySelectorAll('button'), ...document.querySelectorAll('.library-popover button')].find(button=>button.textContent===label)!;
     const sourceMenu = () => leftShell!.querySelector<HTMLButtonElement>('[aria-label="文档操作: 回复归档"]')!;
     const confirm = window.confirm;
     const confirmations: string[] = [];
@@ -159,7 +189,88 @@ test.skipIf(!hasDom)('native AnswerLens renders KaTeX and restored notes, edits/
 
     const outline = () => [...host!.querySelectorAll<HTMLButtonElement>('.answer-outline .left-panel-item[title]')];
     expect(outline().map(button=>button.title)).toEqual(['已读 0%', '已读 0%', '已读 0%']);
-    const sectionActions = () => [...host!.querySelector('.heading-actions')!.querySelectorAll('button')].map(button=>button.className);
+    const dropPanel = host.querySelector('.notes-panel')!;
+    const dragToReader = async (index: number) => {
+      const transfer = new DataTransfer();
+      const dragEvent = (type: string) => Object.defineProperty(
+        new Event(type, {bubbles:true, cancelable:true}), 'dataTransfer', {value:transfer});
+      await act(async () => {
+        outline()[index].dispatchEvent(dragEvent('dragstart'));
+        dropPanel.dispatchEvent(dragEvent('dragover'));
+        dropPanel.dispatchEvent(dragEvent('drop'));
+      });
+    };
+    const parentLink = host.querySelector<HTMLAnchorElement>('.document-name a[href="/reader/parent"]')!;
+    expect(parentLink.getAttribute('draggable')).toBe('true');
+    const parentTransfer = new DataTransfer();
+    await act(async()=>{
+      for (const [target,type] of [[parentLink,'dragstart'],[dropPanel,'drop']] as const) {
+        target.dispatchEvent(Object.defineProperty(new Event(type,{bubbles:true,cancelable:true}),
+          'dataTransfer',{value:parentTransfer}));
+      }
+    });
+    expect(host.querySelector('.section-reader-scroll')?.textContent).toContain('父文档原文');
+    expect(location.pathname).toBe('/reader/sample');
+    const originalPageScroll = window.scrollY;
+    await dragToReader(1);
+    const sectionReader = host.querySelector<HTMLElement>('.section-reader-scroll')!;
+    expect(sectionReader.textContent).toContain('这是需要理解的段落');
+    expect(sectionReader.textContent).toContain('子章节正文');
+    expect(sectionReader.textContent).toContain('下一节正文');
+    await dragToReader(2);
+    expect(host.querySelector('.section-reader-scroll')).toBe(sectionReader);
+    await act(async () => {
+      host!.querySelector<HTMLButtonElement>('[aria-labelledby="section-reader-title"] button')!.click();
+    });
+    expect(host.querySelector('.section-reader-scroll')).toBeNull();
+    expect(window.scrollY).toBe(originalPageScroll);
+    const headings = [...host.querySelectorAll<HTMLElement>('.answer-document [data-block-type="heading"]')];
+    const outlineList = host.querySelector<HTMLElement>('.outline-scroll')!;
+    const activeOutline = () => outline().findIndex(item => item.getAttribute('aria-current') === 'location');
+    const originals = headings.map(heading => heading.getBoundingClientRect);
+    const listRect = outlineList.getBoundingClientRect;
+    const childRect = outline()[1].getBoundingClientRect;
+    const simulateScroll = async (top: number) => {
+      headings.forEach((heading, index) => {
+        heading.getBoundingClientRect = () => new DOMRect(0, top + index * 200, 100, 20);
+      });
+      await act(async () => {
+        window.dispatchEvent(new Event('scroll'));
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      });
+    };
+    try {
+      outlineList.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
+      outline()[1].getBoundingClientRect = () => new DOMRect(0, 120, 100, 20);
+      await simulateScroll(200);
+      expect(activeOutline()).toBe(-1);
+      await simulateScroll(-100);
+      expect(activeOutline()).toBe(0);
+      const oldScroll = window.scrollY;
+      await simulateScroll(-250);
+      expect(activeOutline()).toBe(1);
+      expect(outlineList.scrollTop).toBe(40);
+      expect(window.scrollY).toBe(oldScroll);
+      await simulateScroll(-100);
+      expect(activeOutline()).toBe(0);
+    } finally {
+      headings.forEach((heading, index) => {heading.getBoundingClientRect = originals[index];});
+      outlineList.getBoundingClientRect = listRect;
+      outline()[1].getBoundingClientRect = childRect;
+    }
+
+    const askSection = host.querySelector<HTMLButtonElement>('.heading-question')!;
+    expect(askSection.nextElementSibling?.className).toBe('heading-read');
+    await act(async()=>{askSection.click();});
+    const sectionComposer = host.querySelector('.selection-composer')!;
+    expect(sectionComposer.textContent).toContain('针对本节');
+    expect(sectionComposer.textContent).toContain('子章节正文');
+    expect(sectionComposer.textContent).not.toContain('下一节正文');
+    await act(async()=>{
+      [...sectionComposer.querySelectorAll('button')].find(button=>button.textContent==='取消')!.click();
+    });
+    expect(host.querySelector('.selection-composer')).toBeNull();
+    const sectionActions = () => [...host!.querySelector('.heading-actions')!.querySelectorAll('button:not(.heading-question)')].map(button=>button.className);
     expect(sectionActions()).toEqual(['heading-read']);
     const formula = host.querySelector('.answer-document .math-block')!;
     expect(formula.querySelector('.frac-line')).not.toBeNull();
@@ -173,16 +284,23 @@ test.skipIf(!hasDom)('native AnswerLens renders KaTeX and restored notes, edits/
       paragraph.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}));
       await new Promise(r=>setTimeout(r,50));
     });
-    const readButton=[...document.querySelectorAll('button')].find(b=>b.textContent==='标记已读')!;
+    const readButton=[...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')==='标记已读')!;
     expect(readButton).toBeDefined();
     await act(async()=>{readButton.click();await new Promise(r=>setTimeout(r,150));});
     expect(state.progress.blocks['block-1'].readRanges).toEqual([[0,1]]);
     expect(sectionActions()).toEqual(['heading-read','heading-unread']);
     expect(outline()[0].title).toMatch(/^已读 [1-9]\d?%$/);
     expect(outline()[1].title).toBe('已读 0%');
+    await dragToReader(1);
+    const preview = host.querySelector<HTMLElement>('.section-reader-scroll')!;
+    preview.scrollTop = 45;
+    const questionPageTop = window.scrollY;
     const addQuestion=[...document.querySelectorAll('button')].find(b=>b.textContent==='添加疑问')!;
     await act(async()=>{addQuestion.click();});
-    let question=host.querySelector('.composer textarea') as HTMLTextAreaElement;
+    let question=host.querySelector('.selection-composer textarea') as HTMLTextAreaElement;
+    expect(question.closest('.notes-panel')).toBeNull();
+    expect(document.activeElement).toBe(question);
+    expect(host.querySelector('.reading-toolbar')).toBeNull();
     await act(async()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(question,'这个词为什么这样用？');question.dispatchEvent(new Event('input',{bubbles:true}));});
     const enter = (options: KeyboardEventInit = {}) => question.dispatchEvent(
       new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,...options}));
@@ -194,6 +312,12 @@ test.skipIf(!hasDom)('native AnswerLens renders KaTeX and restored notes, edits/
     await act(async()=>{expect(enter()).toBe(false);});
     expect(state.annotations.annotations).toHaveLength(2);
     expect(host.textContent).toContain('这个词为什么这样用？');
+    expect(host.querySelector('.section-reader-scroll')).toBe(preview);
+    expect(preview.scrollTop).toBe(45);
+    expect(window.scrollY).toBe(questionPageTop);
+    await act(async () => {
+      host!.querySelector<HTMLButtonElement>('[aria-labelledby="section-reader-title"] button')!.click();
+    });
     const copy=[...host.querySelectorAll('button')].find(b=>b.textContent==='复制疑问给 ChatGPT')!;
     const copyWithDetail = async (label = '标准') => {
       await act(async()=>{copy.click();});
@@ -241,7 +365,7 @@ test.skipIf(!hasDom)('native AnswerLens renders KaTeX and restored notes, edits/
     });
     expect(document.documentElement.lang).toBe('zh-CN');
     await copyWithDetail('深入');
-    expect(copied.at(-1)).toContain('Please answer every question in English.');
+    expect(copied.at(-1)).toContain('请用英文回答每道问题。');
     expect(copied.at(-1)).toContain('每问给出完整推导');
     expect(copied.at(-1)).toContain('改过的阅读疑问');
     const selectAll=[...host.querySelectorAll('button')].find(b=>b.textContent==='全选')!;
@@ -281,9 +405,11 @@ test.skipIf(!hasDom)('native AnswerLens renders KaTeX and restored notes, edits/
     await act(async()=>{host!.querySelector<HTMLButtonElement>('.heading-read')!.click();});
     expect(formula.hasAttribute('data-answerlens-math-unread')).toBe(false);
     expect(sectionActions()).toEqual(['heading-unread']);
+    formula.classList.add('annotation-highlight', 'math-block-annotation', 'comment');
     await act(async()=>{host!.querySelector<HTMLButtonElement>('.heading-unread')!.click();});
     expect(sectionActions()).toEqual(['heading-read']);
     expect(formula.hasAttribute('data-answerlens-math-unread')).toBe(true);
+    formula.classList.remove('annotation-highlight', 'math-block-annotation', 'comment');
     expect(outline().map(button=>button.title)).toEqual(['已读 0%', '已读 0%', '已读 0%']);
     await act(async()=>{host!.querySelector<HTMLButtonElement>('.heading-read')!.click();});
     expect(outline().map(button=>button.title)).toEqual(['已读 100%', '已读 100%', '已读 0%']);
@@ -346,7 +472,17 @@ test.skipIf(!hasDom)('native AnswerLens renders KaTeX and restored notes, edits/
     await act(async()=>{follow(1).click();});
     expect(input(1).value).toBe('#88aa77');
     await setLanguage('en');
+    await dragToReader(1);
+    const paneBeforeReload = host.querySelector<HTMLElement>('.section-reader-scroll')!;
+    paneBeforeReload.scrollTop = 76;
+    paneBeforeReload.dispatchEvent(new Event('scroll'));
     await act(async()=>{root!.unmount();root=createRoot(host!);root.render(<App/>);});
+    const restoredPane = host.querySelector<HTMLElement>('.section-reader-scroll')!;
+    expect(restoredPane.textContent).toContain('子章节正文');
+    expect(restoredPane.scrollTop).toBe(76);
+    await act(async()=>{
+      host!.querySelector<HTMLButtonElement>('[aria-labelledby="section-reader-title"] button')!.click();
+    });
     expect(host.querySelector<HTMLElement>('.workspace')!.style.getPropertyValue('--notes-width')).toBe('350px');
     expect(host.querySelector<HTMLElement>('.workspace')!.style.getPropertyValue('--outline-width')).toBe('220px');
     host.querySelector<HTMLDetailsElement>('.settings')!.open = true;

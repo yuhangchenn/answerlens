@@ -1,3 +1,4 @@
+import {LibraryWorkspace} from './LibraryWorkspace';
 import {LibraryList, type LibraryData, type LibraryDocument, type LibraryFolder} from './LibraryList';
 import {translate,type Language,type Translate} from './i18n';
 import {createPortal} from 'react-dom';
@@ -84,7 +85,111 @@ function tintReadingColor(text: string, accent: string) {
   }).join('');
 }
 
+function ReadingActionIcon({isRead}: {isRead: boolean}) {
+  return isRead ? '✓' :
+    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24"
+      fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M21 3v7h-7M20.7 10a9 9 0 1 0 0 4"/>
+    </svg>;
+}
+
+function PanelActionIcon({action}: {action: 'close' | 'collapse' | 'expand' | 'switch'}) {
+  const paths = {
+    close: 'M4 4l8 8m0-8-8 8',
+    collapse: 'M10 3L5 8l5 5',
+    expand: 'M6 3l5 5-5 5',
+    switch: 'M2 5h11l-2-2m3 8H3l2 2',
+  };
+  return <svg className={action === 'collapse' || action === 'expand' ? 'outline-direction-icon' : undefined}
+    aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+    strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d={paths[action]}/></svg>;
+}
+
+function usePaneScroll(ref: React.RefObject<HTMLDivElement | null>, key: string | null) {
+  useLayoutEffect(() => {
+    const pane = ref.current;
+    if (!key || !pane) return;
+    try {
+      const top = Number(localStorage.getItem(key));
+      if (Number.isFinite(top) && top >= 0 && localStorage.getItem(key) !== null) pane.scrollTop = top;
+    } catch {}
+    function save() {
+      if (pane) {
+        try { localStorage.setItem(key!, String(pane.scrollTop)); } catch {}
+      }
+    }
+    pane.addEventListener('scroll', save, {passive:true});
+    window.addEventListener('pagehide', save);
+    return () => {
+      pane.removeEventListener('scroll', save);
+      window.removeEventListener('pagehide', save);
+    };
+  }, [ref, key]);
+}
+
+function useFitDisplayMath(root: React.RefObject<HTMLDivElement | null>) {
+  useLayoutEffect(() => {
+    const shell = root.current;
+    if (!shell) return;
+    const displays = new Set<HTMLElement>();
+    let frame = 0;
+    let disposed = false;
+    function fit() {
+      frame = 0;
+      for (const display of displays) {
+        const available = display.clientWidth;
+        const formula = display.querySelector<HTMLElement>('.katex');
+        const html = formula?.querySelector<HTMLElement>('.katex-html');
+        if (!available || !formula || !html) continue;
+        formula.style.removeProperty('font-size');
+        const normalSize = parseFloat(getComputedStyle(formula).fontSize);
+        html.style.width = 'max-content';
+        const natural = html.getBoundingClientRect().width;
+        html.style.removeProperty('width');
+        if (natural > available && normalSize > 0) {
+          formula.style.fontSize = `${normalSize * Math.max(1, available - 1) / natural}px`;
+        }
+      }
+    }
+    function schedule() {
+      if (!disposed && !frame) frame = requestAnimationFrame(fit);
+    }
+    const resize = new ResizeObserver(schedule);
+    function collect() {
+      const next = new Set(shell!.querySelectorAll<HTMLElement>(
+        '.answer-document .katex-display, .linked-reply-body .katex-display, .note-quote .katex-display'));
+      for (const display of displays) {
+        if (!next.has(display)) {
+          resize.unobserve(display);
+          displays.delete(display);
+        }
+      }
+      for (const display of next) {
+        if (!displays.has(display)) {
+          displays.add(display);
+          resize.observe(display);
+        }
+      }
+      if (displays.size) schedule();
+    }
+    const changes = new MutationObserver(collect);
+    changes.observe(shell, {childList:true, subtree:true});
+    window.addEventListener('resize', schedule);
+    void document.fonts?.ready.then(schedule);
+    collect();
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frame);
+      changes.disconnect();
+      resize.disconnect();
+      window.removeEventListener('resize', schedule);
+    };
+  }, [root]);
+}
+
 export function App() {
+  const shell = useRef<HTMLDivElement>(null);
+  useFitDisplayMath(shell);
   const [doc,setDoc]=useState<any>(null),[documents,setDocuments]=useState<LibraryDocument[]>([]),[error,setError]=useState('');
   const [notesWidth,resizeNotes] = usePanelWidth('notes', 280, 0.5);
   const [outlineWidth,resizeOutline] = usePanelWidth('outline', 150, 0.25);
@@ -191,7 +296,7 @@ export function App() {
   const [importReplies, setImportReplies] = useState(false);
   const [hostDraft,setHostDraft]=useState<HostDraft|null>(null),[composer,setComposer]=useState<any>(null),[text,setText]=useState('');
   const [selectedNote,setSelectedNote]=useState<string|null>(null),[saving,setSaving]=useState(false),[saveMessage,setSaveMessage]=useState('');
-  const [copyMessage,setCopyMessage]=useState(''),[copyText,setCopyText]=useState(''),[paste,setPaste]=useState(''),[library,setLibrary]=useState(!currentId);
+  const [copyMessage,setCopyMessage]=useState(''),[copyText,setCopyText]=useState(''),[library,setLibrary]=useState(!currentId);
   const [failed,setFailed]=useState<any>(null);
   const container=useRef<HTMLDivElement>(null),viewer=useRef<ViewerHandle>(null),docRef=useRef<any>(null),busyRef=useRef(false);
   const pointerStart=useRef<{x:number;y:number}|null>(null);
@@ -213,10 +318,44 @@ export function App() {
   const replyViewKey = `answerlens-reply-view:${encodeURIComponent(currentId)}`;
   const [replyId,setReplyId] = useState(() => localStorage.getItem(replyViewKey));
   const [folders,setFolders] = useState<LibraryFolder[]>([]);
+  const [titleDraft,setTitleDraft] = useState<string | null>(null);
+  const [renamingTitle,setRenamingTitle] = useState(false);
+  const [renameTitleError,setRenameTitleError] = useState('');
+  const titleEditButton = useRef<HTMLButtonElement>(null);
+  function closeTitleEditor(restoreFocus = true) {
+    setTitleDraft(null);
+    setRenameTitleError('');
+    if (restoreFocus) requestAnimationFrame(()=>titleEditButton.current?.focus());
+  }
+  async function saveDocumentTitle(event: React.FormEvent) {
+    event.preventDefault();
+    const title = titleDraft?.trim();
+    if (!title || !doc || renamingTitle) return;
+    if (title === doc.title) { closeTitleEditor(); return; }
+    setRenamingTitle(true);
+    setRenameTitleError('');
+    try {
+      updateLibrary(await api('/documents/'+encodeURIComponent(doc.id)+'/library',{op:'rename',title}));
+      setDoc(old=>old?.id===doc.id ? {...old,title} : old);
+      closeTitleEditor();
+    } catch (error) {
+      setRenameTitleError((error as Error).message);
+    } finally {
+      setRenamingTitle(false);
+    }
+  }
   function updateLibrary(data: LibraryData) {
     setDocuments(data.documents);
     setFolders(data.folders ?? []);
+    setDoc((old:any)=>old ? {...old,
+      title:data.documents.find(item=>item.id===old.id)?.title ?? old.title,
+      ancestors:old.ancestors?.map(ancestor=>({...ancestor,
+        title:data.documents.find(item=>item.id===ancestor.id)?.title ?? ancestor.title})),
+    } : old);
   }
+  useEffect(()=>{
+    if (doc?.title) document.title=doc.title+' · AnswerLens';
+  },[doc?.title]);
   const replies: SavedReply[] = doc?.replies || [];
   const activeReply = replyId === null
     ? replies.find(reply => localStorage.getItem(
@@ -240,7 +379,99 @@ export function App() {
     localStorage.setItem(replyViewKey, id);
     setReplyId(id);
   }
+  const [sectionJump, setSectionJump] = useState<{
+    id: string; parent?: {id: string; title: string; markdown: string; documentHash: string}; restoreScroll?: boolean;
+  } | null>(null);
+  const previewRequest = useRef(0);
+  const [previewError, setPreviewError] = useState('');
+  const [sectionDrop, setSectionDrop] = useState(false);
+  const draggedItem = useRef<{type: string; id: string} | null>(null);
+  const sectionScroll = useRef<HTMLDivElement>(null);
+  const sectionEnd = useRef<HTMLDivElement>(null);
+  const sectionDragType = 'application/x-answerlens-heading';
+  const parentDragType = 'application/x-answerlens-parent';
+  function startPreviewDrag(event: React.DragEvent, type: string, id: string) {
+    draggedItem.current = {type,id};
+    event.dataTransfer.effectAllowed = 'copy';
+    event.dataTransfer.setData(type,id);
+  }
+  function endPreviewDrag() {
+    draggedItem.current = null;
+    setSectionDrop(false);
+  }
+  const replyScroll = useRef<HTMLDivElement>(null);
+  const paneKey = `answerlens-pane:${encodeURIComponent(currentId)}`;
+  const sectionViewKey = `${paneKey}:section`;
+  const sectionScrollKey = `${paneKey}:section-scroll`;
+  async function openParentPreview(id: string, savedHash?: string) {
+    const request = ++previewRequest.current;
+    setPreviewError('');
+    let parent;
+    try {
+      parent = await api('/documents/' + encodeURIComponent(id));
+    } catch {
+      if (request === previewRequest.current) setPreviewError('无法打开父文档');
+      return;
+    }
+    if (request !== previewRequest.current) return;
+    const restoreScroll = savedHash === parent.documentHash;
+    try {
+      if (!restoreScroll) localStorage.removeItem(sectionScrollKey);
+      localStorage.setItem(sectionViewKey, JSON.stringify({parentId:id, hash:parent.documentHash}));
+    } catch {}
+    setSectionJump({id, parent, restoreScroll});
+  }
+  function setSectionView(id: string | null) {
+    ++previewRequest.current;
+    setPreviewError('');
+    try {
+      localStorage.removeItem(sectionScrollKey);
+      if (id) localStorage.setItem(sectionViewKey, JSON.stringify({id, hash:doc?.documentHash}));
+      else localStorage.removeItem(sectionViewKey);
+    } catch {}
+    setSectionJump(id ? {id} : null);
+  }
+  useLayoutEffect(() => {
+    ++previewRequest.current;
+    endPreviewDrag();
+    setSectionJump(null);
+    if (!doc?.documentHash) return;
+    try {
+      const saved = JSON.parse(localStorage.getItem(sectionViewKey) ?? 'null');
+      if (saved?.parentId) {
+        if (doc.ancestors?.some((ancestor: {id:string})=>ancestor.id === saved.parentId)) {
+          void openParentPreview(saved.parentId, saved.hash);
+        } else {
+          localStorage.removeItem(sectionViewKey);
+          localStorage.removeItem(sectionScrollKey);
+        }
+      } else if (saved?.hash === doc.documentHash &&
+          parseMarkdownToBlocks(doc.markdown).some(block=>block.type === 'heading' && block.id === saved.id)) {
+        setSectionJump({id:saved.id});
+      }
+    } catch {}
+  }, [doc?.id, doc?.markdown, doc?.documentHash, sectionViewKey]);
+  useLayoutEffect(() => {
+    const scroll = sectionScroll.current;
+    const end = sectionEnd.current;
+    if (!sectionJump || !scroll || !end) return;
+    end.style.height = '0px';
+    if (sectionJump.parent) {
+      if (!sectionJump.restoreScroll) scroll.scrollTop = 0;
+      return;
+    }
+    const heading = scroll.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(sectionJump.id)}"]`);
+    if (!heading) return;
+    const top = Math.max(0, heading.getBoundingClientRect().top - scroll.getBoundingClientRect().top
+      + scroll.scrollTop - scroll.clientTop);
+    end.style.height = `${Math.max(0, Math.ceil(top + scroll.clientHeight - scroll.scrollHeight))}px`;
+    scroll.scrollTop = top;
+  }, [sectionJump]);
+  usePaneScroll(sectionScroll, sectionJump ? sectionScrollKey : null);
+  usePaneScroll(replyScroll, doc && activeReply && !sectionJump ? `${paneKey}:reply:${activeReply.id}` : null);
+  usePaneScroll(notesList, doc && !activeReply && !sectionJump ? `${paneKey}:notes` : null);
   function openReply(reply: SavedReply, control?: HTMLButtonElement) {
+    setSectionView(null);
     if (activeReply?.id === reply.id) return;
     const returnControl = control ?? notesList.current?.querySelector<HTMLButtonElement>(
       `[data-reply-id="${CSS.escape(reply.id)}"]`);
@@ -275,6 +506,10 @@ export function App() {
     .filter(note => (note as Annotation & {copiedToChatGPT?: boolean}).copiedToChatGPT)
     .map(note => `.answer-document .annotation-highlight.comment[data-bind-id="${CSS.escape(note.id)}"]`)
     .join(', ');
+  const resolvedMathSelectors = notes
+    .filter(note => (note as Annotation & {resolved?: boolean}).resolved)
+    .map(note => `.answer-document .math-block-annotation.comment[data-bind-id="${CSS.escape(note.id)}"]`)
+    .join(', ');
   const checkedNotes = copyableQuestions.filter(note => checkedQuestions.has(note.id));
   function chooseQuestions(ids: string[]) {
     setCheckedQuestions(new Set(ids));
@@ -288,7 +523,7 @@ export function App() {
     const level = heading.level || 1;
     const end = blocks.findIndex((block, index) =>
       index > start && block.type === 'heading' && (block.level || 1) <= level);
-    return [{heading, blockIds: blocks.slice(start, end < 0 ? blocks.length : end).map(block => block.id)}];
+    return [{heading, endLine: end < 0 ? undefined : blocks[end].startLine - 1, blockIds: blocks.slice(start, end < 0 ? blocks.length : end).map(block => block.id)}];
   }), [blocks]);
   const reading=useReading(doc,container,progress=>setDoc((old:any)=>old?{...old,progress}:old));
   const sectionProgress = useMemo(() => new Map(sections.map(({heading, blockIds}) => {
@@ -343,14 +578,69 @@ export function App() {
   useLayoutEffect(() => {
     setHeadingTargets(Array.from(container.current?.querySelectorAll<HTMLElement>('[data-block-type="heading"][data-block-id]') ?? []));
   }, [blocks]);
+  const [currentHeading, setCurrentHeading] = useState<string | undefined>();
+  const outlineScroll = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const main = container.current;
+    if (!main || !headingTargets.length || !main.contains(headingTargets[0])) {
+      setCurrentHeading(undefined);
+      return;
+    }
+    let frame = 0;
+    function update() {
+      frame = 0;
+      let active: HTMLElement | undefined;
+      const line = (parseFloat(getComputedStyle(headingTargets[0]).scrollMarginTop) || 0) + 1;
+      for (const heading of headingTargets) {
+        if (heading.getBoundingClientRect().top > line) break;
+        active = heading;
+      }
+      const last = headingTargets[headingTargets.length - 1];
+      const lastTop = last.getBoundingClientRect().top;
+      if (window.scrollY > 0 && window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1 &&
+          lastTop >= 0 && lastTop < window.innerHeight) {
+        active = last;
+      }
+      setCurrentHeading(active?.dataset.blockId);
+    }
+    function schedule() {
+      if (!frame) frame = requestAnimationFrame(update);
+    }
+    update();
+    window.addEventListener('scroll', schedule, {passive: true});
+    window.addEventListener('resize', schedule);
+    const observer = new ResizeObserver(schedule);
+    observer.observe(main.querySelector('[data-doc-text-root]') ?? main);
+    return () => {
+      window.removeEventListener('scroll', schedule);
+      window.removeEventListener('resize', schedule);
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [headingTargets, doc?.id, doc?.documentHash]);
+  useLayoutEffect(() => {
+    const list = outlineScroll.current;
+    const item = list?.querySelector('[aria-current="location"]');
+    if (!outline || library || !list || !item) return;
+    const bounds = list.getBoundingClientRect();
+    const row = item.getBoundingClientRect();
+    if (row.top < bounds.top) list.scrollTop += row.top - bounds.top;
+    else if (row.bottom > bounds.bottom) list.scrollTop += row.bottom - bounds.bottom;
+  }, [currentHeading, outline, library]);
   function markSection(headingId: string, isRead: boolean) {
     const section = sections.find(({heading}) => heading.id === headingId);
     if (section) reading.markBlocks(section.blockIds, isRead);
   }
+  const [composerAnchor, setComposerAnchor] = useState<{x:number;top:number;bottom:number} | null>(null);
+  const composerPopup = useRef<HTMLDivElement>(null);
+  const composerInput = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    if (composer) composerInput.current?.focus({preventScroll:true});
+  }, [composer]);
   const selectionToolbar = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    const toolbar = selectionToolbar.current;
-    const anchor = reading.selected?.anchor;
+    const toolbar = composerPopup.current ?? selectionToolbar.current;
+    const anchor = composerAnchor ?? reading.selected?.anchor;
     if (!toolbar || !anchor) return;
     function place() {
       if (!toolbar) return;
@@ -359,24 +649,29 @@ export function App() {
       const {width, height} = toolbar.getBoundingClientRect();
       const selectionTop = anchor.top - window.scrollY;
       const selectionBottom = anchor.bottom - window.scrollY;
-      toolbar.style.visibility = selectionBottom < 68 || selectionTop > window.innerHeight ? 'hidden' : 'visible';
+      toolbar.style.visibility = !composerAnchor && (selectionBottom < 68 || selectionTop > window.innerHeight) ? 'hidden' : 'visible';
       const left = anchor.x - window.scrollX - width / 2;
       const above = selectionTop - height - gap;
-      const top = above >= 68 + margin ? above : selectionBottom + gap;
+      const below = selectionBottom + gap;
+      const top = composerAnchor && below + height + margin <= window.innerHeight
+        ? below : above >= 68 + margin ? above : below;
       toolbar.style.left = Math.max(margin, Math.min(left, window.innerWidth - width - margin)) + 'px';
       toolbar.style.top = Math.max(68 + margin, Math.min(top, window.innerHeight - height - margin)) + 'px';
     }
     place();
+    const observer = new ResizeObserver(place);
+    observer.observe(toolbar);
     window.addEventListener('scroll', place, {passive:true});
     window.addEventListener('resize', place);
     return () => {
+      observer.disconnect();
       window.removeEventListener('scroll', place);
       window.removeEventListener('resize', place);
     };
-  }, [reading.selected]);
+  }, [reading.selected, composerAnchor]);
   useEffect(()=>{
     let closed=false;api('/documents').then(value=>{if(!closed)updateLibrary(value);}).catch(e=>setError(e.message));
-    if(currentId)api('/documents/'+currentId).then(value=>{if(!closed){setDoc(value);document.title=value.title+' · AnswerLens';}}).catch(e=>setError(e.message));
+    if(currentId)api('/documents/'+currentId).then(value=>{if(!closed){setDoc(value);document.title=value.title+' · AnswerLens';void api('/documents/'+currentId+'/opened',{}).catch(()=>{});}}).catch(e=>setError(e.message));
     return()=>{closed=true;};
   },[]);
   useEffect(()=>{
@@ -390,7 +685,7 @@ export function App() {
       try {
         const latest=await api('/documents/'+currentId);
         if(latest.documentHash!==docRef.current?.documentHash){setError('正文已修改，请重新打开文档以继续阅读。');return;}
-        setDoc((old:any)=>old?{...old,annotations:JSON.stringify(old.annotations)===JSON.stringify(latest.annotations)?old.annotations:latest.annotations,progress:latest.progress,replies:latest.replies}:old);
+        setDoc((old:any)=>old?{...old,title:latest.title,ancestors:latest.ancestors,annotations:JSON.stringify(old.annotations)===JSON.stringify(latest.annotations)?old.annotations:latest.annotations,progress:latest.progress,replies:latest.replies}:old);
       }catch(e:any){setSaveMessage('连接中断 · '+e.message);}
     },5000);return()=>clearInterval(interval);
   },[failed]);
@@ -408,23 +703,64 @@ export function App() {
     }catch(e:any){setSaveMessage('未保存 · '+e.message);setFailed({operation,onSuccess});}
     finally{setSaving(false);}
   }
+  function anchorForQuestion(annotation: Pick<Annotation, 'blockId'>) {
+    if (reading.selected?.anchor) return reading.selected.anchor;
+    const rect = container.current?.querySelector(
+      `[data-block-id="${CSS.escape(annotation.blockId)}"]`)?.getBoundingClientRect();
+    return anchorFromRect(rect);
+  }
+  function anchorFromRect(rect?: DOMRect) {
+    return {
+      x: (rect ? (rect.left + rect.right) / 2 : window.innerWidth / 2) + window.scrollX,
+      top: (rect?.top ?? 80) + window.scrollY,
+      bottom: (rect?.bottom ?? 80) + window.scrollY,
+    };
+  }
+  function dismissComposer() {
+    if (composerAnchor) {
+      hostDraft?.cancel();
+      reading.clearSelection();
+      setFailed((previous:any)=>previous?.operation.annotation?.id === composer?.id ? null : previous);
+    }
+    setComposerAnchor(null);
+    setComposer(null);
+    setText('');
+  }
   function startComment(global=false) {
     const annotation=global?{id:crypto.randomUUID(),type:'GLOBAL_COMMENT',blockId:'',originalText:'',startOffset:0,endOffset:0,createdA:Date.now()}
       :hostDraft?.annotation || (reading.selected?{id:crypto.randomUUID(),type:'COMMENT',blockId:reading.selected.changes[0].blockId,
         originalText:reading.selected.text,startOffset:reading.selected.changes[0].start,endOffset:reading.selected.changes[0].end,createdA:Date.now()}:null);
     if(annotation){
-      if (activeReply) {
-        replyReturn.current = null;
-        setReplyView('');
-      }
+      setSaveMessage('');
+      setComposerAnchor(global ? null : anchorForQuestion(annotation));
       const quoteBlockIds = global ? undefined : reading.selected?.changes.map((change:any)=>change.blockId);
       setComposer(quoteBlockIds?.length ? {...annotation, quoteBlockIds} : annotation);
       setText('');
     }
   }
+  function startSectionComment(section: typeof sections[number], target: HTMLElement) {
+    if (composer) {
+      composerInput.current?.focus({preventScroll:true});
+      return;
+    }
+    if (!doc || saving) return;
+    const headingText = Array.from(target.childNodes)
+      .filter(node=>!(node instanceof Element && node.matches('.heading-actions')))
+      .map(node=>node.textContent ?? '').join('').trim();
+    const sectionQuote = doc.markdown.split('\n')
+      .slice(section.heading.startLine - 1, section.endLine).join('\n').trimEnd();
+    setSaveMessage('');
+    setComposerAnchor(anchorFromRect(target.getBoundingClientRect()));
+    setComposer({
+      id:crypto.randomUUID(), type:'COMMENT', blockId:section.heading.id,
+      originalText:headingText || section.heading.content, startOffset:0,
+      endOffset:(headingText || section.heading.content).length, createdA:Date.now(), sectionQuote,
+    });
+    setText('');
+  }
   function saveComment() {
     if(!text.trim() || !composer)return;
-    mutate({op:'upsert',annotation:{...composer,text:text.trim(),copiedToChatGPT:composer.text === text.trim() && composer.copiedToChatGPT === true}},()=>{hostDraft?.cancel();setComposer(null);setText('');setSelectedNote(composer.id);});
+    mutate({op:'upsert',annotation:{...composer,text:text.trim(),copiedToChatGPT:composer.text === text.trim() && composer.copiedToChatGPT === true}},()=>{if (!composerAnchor) setSelectedNote(composer.id);dismissComposer();});
   }
   const [choosingDetail,setChoosingDetail] = useState(false);
   const copyControl = useRef<HTMLButtonElement>(null);
@@ -445,7 +781,7 @@ export function App() {
   async function copyQuestions(detail: number) {
     closeDetailPicker();
     setCopyMessage('正在整理疑问…');setCopyText('');
-    const result=formatQuestions({annotations:checkedNotes}, doc?.markdown, blocks, doc?.id, detail, replyLanguage);
+    const result=formatQuestions({annotations:checkedNotes}, doc?.markdown, blocks, doc?.id, detail, replyLanguage, language);
     if(result.count) result.text=[doc.title,...(doc.ancestors ?? []).map(a=>a.question).filter(Boolean),result.text].join("\n\n");
     if(!result.count){setCopyMessage('先添加并保存疑问，再复制到 ChatGPT。');return;}
     try {
@@ -458,21 +794,38 @@ export function App() {
     setCopyMessage(`已复制 ${result.count} 条疑问，切回原 ChatGPT 会话粘贴即可。`);
     await mutate({op:'mark-copied',ids:checkedNotes.map(note=>note.id)});
   }
-  async function importPaste() {
-    if(!paste.trim())return;
-    try{const value=await api('/register',{kind:'text',input:paste});location.href='/reader/'+value.id;}
-    catch(e:any){setError(e.message);}
-  }
-  const onDraft=useCallback((draft:HostDraft|null)=>{setHostDraft(draft);if(draft?.intent==='compose'){setComposer(draft.annotation);setText('');}},[]);
+  const onDraft = (draft: HostDraft | null) => {
+    setHostDraft(draft);
+    if (draft?.intent === 'compose') {
+      setSaveMessage('');
+      setComposerAnchor(draft.annotation.type === 'GLOBAL_COMMENT' ? null : anchorForQuestion(draft.annotation));
+      setComposer(draft.annotation);
+      setText('');
+    }
+  };
   function quoteFor(annotation:any) {
     const {original, formulas} = questionQuote(annotation, doc?.markdown, blocks);
     return [original, ...formulas].filter(Boolean).join('\n\n');
   }
-  return <div className="answerlens-shell">
+  const questionComposer = composer && <div ref={composerAnchor ? composerPopup : undefined} className={composerAnchor ? "composer selection-composer" : "composer"}><label>{t(composer.sectionQuote ? '针对本节' : composer.originalText ? '针对选中文字' : '针对整段回答')}</label>
+            <QuestionQuote markdown={quoteFor(composer)}/>
+            <textarea ref={composerInput} aria-label={t("输入阅读疑问")} placeholder={t("哪里不理解？")} value={text} onChange={e=>setText(e.target.value)}
+              onKeyDown={event=>{
+                if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+                event.preventDefault();
+                if (!saving && !event.repeat) saveComment();
+              }}/>
+            {composerAnchor && saveMessage.startsWith("未保存") && <p role="alert">{t(saveMessage)}</p>}
+            <div className="line"><button disabled={saving} onClick={dismissComposer}>{t("取消")}</button><button className="primary" onClick={saveComment} disabled={saving||!text.trim()}>{t(saving?'保存中…':'保存疑问')}</button></div></div>;
+  return <div className="answerlens-shell" ref={shell}>
     {copiedHighlightSelectors && <style>{`${copiedHighlightSelectors} {
       background: transparent !important;
       box-shadow: none;
       border-bottom-color: color-mix(in srgb, var(--al-accent) 60%, transparent);
+    }`}</style>}
+    {resolvedMathSelectors && <style>{`${resolvedMathSelectors} {
+      --al-math-note-fill: transparent;
+      --al-math-note-color: var(--al-muted);
     }`}</style>}
     <header className="app-header">
       <div className="header-start">
@@ -491,11 +844,25 @@ export function App() {
       </div>
       {doc?.title && <nav className="document-name" aria-label={t("阅读路径")}>
         {doc.ancestors?.map(a=><React.Fragment key={a.id}>
-          <a href={'/reader/'+encodeURIComponent(a.id)} title={a.title}>{a.title}</a>
+          <a href={'/reader/'+encodeURIComponent(a.id)} title={a.title} draggable
+            onDragStart={event=>startPreviewDrag(event,parentDragType,a.id)} onDragEnd={endPreviewDrag}>{a.title}</a>
           <span className="breadcrumb-separator" aria-hidden="true">›</span>
         </React.Fragment>)}
-        <span aria-current="page" title={doc.title}>{doc.title}</span>
+        {titleDraft === null ? <button ref={titleEditButton} type="button" className="document-title-edit"
+          aria-current="page" aria-label={t("重命名")+" · "+doc.title} title={t("重命名")+" · "+doc.title}
+          onClick={()=>setTitleDraft(doc.title)}>
+          <span>{doc.title}</span>
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/>
+          </svg>
+        </button> : <form className="document-title-form" onSubmit={saveDocumentTitle}>
+          <input autoFocus aria-label={t("文档标题")} value={titleDraft} maxLength={200} readOnly={renamingTitle}
+            onFocus={event=>event.currentTarget.select()} onChange={event=>setTitleDraft(event.currentTarget.value)}
+            onBlur={()=>{if(!renamingTitle) closeTitleEditor(false);}}
+            onKeyDown={event=>{if(event.key==='Escape' && !renamingTitle){event.preventDefault();closeTitleEditor();}}}/>
+        </form>}
       </nav>}
+      {renameTitleError && <div className="document-title-error" role="alert">{t(renameTitleError)}</div>}
       <div className="header-actions">
       <details className="settings" ref={settings}>
         <summary aria-label={t("设置")} title={t("设置")}><span aria-hidden="true">⚙︎</span></summary>
@@ -512,7 +879,7 @@ export function App() {
               <option value="en" lang="en">English</option>
             </select>
           </label>
-          <p className="settings-help" id="reply-language-help">{t("复制疑问时，提示词会要求 ChatGPT 使用此语言回复。界面语言单独设置。")}</p>
+          <p className="settings-help" id="reply-language-help">{t("复制的提示词使用界面语言，ChatGPT 按这里选择的语言回答。")}</p>
           <label className="settings-theme">{t("外观")}
             <select value={themePreference} onChange={event=>{
               const value = event.currentTarget.value;
@@ -553,7 +920,7 @@ export function App() {
         </div>
       </details></div></header>
     {error && <div className="notice" role="alert">{t(error)}<button onClick={()=>location.reload()}>{t("重新载入")}</button></div>}
-    <div className="workspace"
+    {!currentId ? <LibraryWorkspace t={t} documents={documents} folders={folders} onChange={updateLibrary}/> : <div className="workspace"
       style={{'--notes-width': notesWidth === null ? undefined : `${notesWidth}px`,
         '--outline-width': outlineWidth === null ? undefined : `${outlineWidth}px`} as React.CSSProperties}>
       <div className="outline-shell" data-expanded={outline}>
@@ -567,28 +934,27 @@ export function App() {
               else toggleOutlineFromLeft(event);
             }}>
             {t(library ? "阅读库" : "目录")}
-            {currentId && <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-              strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M2 5h11l-2-2m3 8H3l2 2"/>
-            </svg>}
+            {currentId && <PanelActionIcon action={outline ? 'switch' : 'expand'}/>}
           </button> : t("阅读库")}
           {library && <small> {documents.length}</small>}
         </h2>
         <nav className={`library ${library ? 'reading-library' : 'answer-outline'}`}
           aria-label={t(library ? "阅读库" : "目录")} inert={!outline}>
           <PanelResize panel="outline" label={t(library ? "调整阅读库宽度" : "调整回答目录宽度")} direction={1} resize={resizeOutline}/>
-          <div className="outline-scroll">
+          <div className="outline-scroll" ref={outlineScroll}>
             <div className="outline-heading">
               <button type="button" ref={outline ? outlineControl : undefined}
+                className="panel-action-button" title={t(library ? "收起阅读库" : "收起目录")}
                 aria-label={t(library ? "收起阅读库" : "收起目录")} aria-expanded={true}
-                onClick={toggleOutlineFromLeft}>{t("收起")}</button>
+                onClick={toggleOutlineFromLeft}><PanelActionIcon action="collapse"/></button>
             </div>
             {library ? <LibraryList t={t} documents={documents} folders={folders} currentId={currentId} currentReadPercent={reading.blockProgress?.size ? reading.readPercent : undefined} onChange={updateLibrary}/> : sections.map(({heading})=>{
           const title = heading.content.replace(/\[([^\]]+)\]\([^)]+\)/g,'$1').replace(/\*\*|__|`/g,'');
           const {read, total} = sectionProgress.get(heading.id)!;
           const percent = total ? read / total * 100 : 0;
           const displayPercent = read === total && total ? 100 : Math.min(99, Math.round(percent));
-          return <button key={heading.id} className="left-panel-item" title={`${t("已读")} ${displayPercent}%`} style={{
+          return <button key={heading.id} draggable onDragStart={event=>startPreviewDrag(event,sectionDragType,heading.id)}
+                onDragEnd={endPreviewDrag} className="left-panel-item" aria-current={currentHeading === heading.id ? "location" : undefined} title={`${t("已读")} ${displayPercent}%`} style={{
               color: `color-mix(in srgb, var(--al-read) ${percent}%, var(--al-unread))`,
               paddingInlineStart: 10 + Math.max(0, (heading.level || 1) - (sections[0].heading.level || 1)) * 10}}
               onClick={()=>container.current?.querySelector(`[data-block-id="${heading.id}"]`)?.scrollIntoView({block:'start'})}>{title}</button>
@@ -596,11 +962,7 @@ export function App() {
         })}</div>
         </nav>
       </div>
-      {!currentId ? <main className="welcome"><div className="eyebrow">READ · UNDERSTAND · ASK</div><h1>{t("让回答成为你的理解。")}</h1>
-        <p>{t("粘贴 ChatGPT 的 Markdown 回答，边读边标记，留下疑问后带回原来的对话。")}</p>
-        <textarea aria-label={t("粘贴 Markdown 回答")} placeholder={t("在这里粘贴回答…")} value={paste} onChange={e=>setPaste(e.target.value)}/>
-        <button className="primary" onClick={importPaste} disabled={!paste.trim()}>{t("开始阅读")}</button>
-      </main> : <>
+      {<>
         <main className="answer-document" ref={container}
           onContextMenuCapture={event=>{
             if (!hostDraft && !reading.selected) return;
@@ -627,9 +989,32 @@ export function App() {
           mode="selection" inputMethod="drag" clickAWord={false} taterMode={false} maxWidth={880} allowImages={false}
           quickLabels={false} disableCodePathValidation onHostDraft={onDraft} onDeleteAnnotation={id=>mutate({op:'delete',id})}
           onEditAnnotation={(id,updates)=>{const old=notes.find(n=>n.id===id);if(old)mutate({op:'upsert',annotation:{...old,...updates}});}}/> : <div className="loading">{t("正在打开回答…")}</div>}</main>
-        <aside className="notes-panel">
+        <aside className="notes-panel" data-section-drop={sectionDrop || undefined}
+          onDragOver={event=>{
+            if (!draggedItem.current || !event.dataTransfer.types.includes(draggedItem.current.type)) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'copy';
+            setSectionDrop(true);
+          }}
+          onDragLeave={event=>{
+            if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+              setSectionDrop(false);
+            }
+          }}
+          onDrop={event=>{
+            const item = draggedItem.current;
+            endPreviewDrag();
+            if (!item || event.dataTransfer.getData(item.type) !== item.id) return;
+            event.preventDefault();
+            if (item.type === parentDragType && doc?.ancestors?.some((ancestor: {id:string})=>ancestor.id === item.id)) {
+              void openParentPreview(item.id);
+            } else if (item.type === sectionDragType && sections.some(({heading})=>heading.id === item.id)) {
+              setSectionView(item.id);
+            }
+          }}>
           <PanelResize panel="notes" label={t("调整疑问栏宽度")} direction={-1} resize={resizeNotes}/>
-          <div className="notes-overview" hidden={!!activeReply}>
+          {previewError && <p role="alert">{t(previewError)}</p>}
+          <div className="notes-overview" hidden={!!activeReply || !!sectionJump}>
           <div className="progress-card">
           <div className="line"><h2>{t("阅读进度")}</h2><strong>{reading.percent}%</strong></div>
           <progress className="reading-progress" aria-label={t("阅读进度")} value={reading.percent} max={100}/>
@@ -637,18 +1022,10 @@ export function App() {
           {reading.status && <div className="save-status" role="status">{t(reading.status)}</div>}
           {reading.status.includes('未保存')&&<button onClick={reading.retry}>{t("重试保存")}</button>}</div>
           <div className="notes-title"><h2>{t("我的疑问")} <small>{notes.filter(n=>(n as any).resolved).length}/{notes.length} {t("已解决")}</small></h2><div className="header-actions"><button onClick={()=>startComment(true)}>{t("＋ 整体疑问")}</button>
-          <button disabled={!copyableQuestions.length} onClick={()=>setImportReplies(!importReplies)}>{t("导入回复")}</button></div></div>
+          <button type="button" aria-expanded={importReplies} disabled={!copyableQuestions.length} onClick={()=>setImportReplies(!importReplies)}>{t("导入回复")}</button></div></div>
           {importReplies && doc && <ReplyImport t={t} doc={doc} documents={documents} questions={copyableQuestions}
             onSaved={replies=>setDoc((old:any)=>({...old,replies}))} onClose={()=>setImportReplies(false)}/>}
-          {composer && <div className="composer"><label>{t(composer.originalText?'针对选中文字':'针对整段回答')}</label>
-            <QuestionQuote markdown={quoteFor(composer)}/>
-            <textarea autoFocus aria-label={t("输入阅读疑问")} placeholder={t("哪里不理解？")} value={text} onChange={e=>setText(e.target.value)}
-              onKeyDown={event=>{
-                if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
-                event.preventDefault();
-                if (!saving && !event.repeat) saveComment();
-              }}/>
-            <div className="line"><button onClick={()=>{setComposer(null);setText('');}}>{t("取消")}</button><button className="primary" onClick={saveComment} disabled={saving||!text.trim()}>{t(saving?'保存中…':'保存疑问')}</button></div></div>}
+          {!composerAnchor && questionComposer}
           {copyableQuestions.length > 0 && <div className="line question-selection">
             <small aria-live="polite">{language === "en" ? `${checkedNotes.length} selected` : `已选 ${checkedNotes.length} 条`}</small>
             <button disabled={checkedNotes.length === copyableQuestions.length} onClick={()=>chooseQuestions(copyableQuestions.map(note=>note.id))}>{t("全选")}</button>
@@ -658,6 +1035,13 @@ export function App() {
               setSelectedNote(note.id);
               if (copyableQuestions.includes(note) && !checkedQuestions.has(note.id)) {
                 chooseQuestions([...checkedQuestions,note.id]);
+              }
+            }} onDoubleClick={event=>{
+              if (event.target instanceof Element && event.target.closest('button, a, input, label')) return;
+              const reply = replies.findLast(item => item.questionId === note.id);
+              if (reply) {
+                openReply(reply);
+                jumpToQuestion(note);
               }
             }}>
             <div className="note-context">
@@ -676,7 +1060,7 @@ export function App() {
                 onChange={event=>chooseQuestions(event.target.checked ? [...checkedQuestions, note.id] : [...checkedQuestions].filter(id=>id!==note.id))}/>
             </label>}
               <button disabled={saving} onClick={e=>{e.stopPropagation();mutate({op:"upsert",annotation:{...note,resolved:!(note as any).resolved}});}}>{t((note as any).resolved?"重新打开":"标为已解决")}</button>
-              <button onClick={e=>{e.stopPropagation();setComposer(note);setText(note.text||'');}}>{t("编辑")}</button>
+              <button onClick={e=>{e.stopPropagation();setComposerAnchor(null);setComposer(note);setText(note.text||'');}}>{t("编辑")}</button>
               <button disabled={saving} onClick={e=>{e.stopPropagation();mutate({op:'delete',id:note.id},()=>{viewer.current?.removeHighlight(note.id);chooseQuestions([...checkedQuestions].filter(id=>id!==note.id));});}}>{t("删除")}</button></div></article>)}
             {!notes.length&&!composer&&<p className="empty-notes">{t("选中不懂的文字，点“添加疑问”。批注和阅读进度会自动保存在 OneDrive。")}</p>}</div>
           <div className="copy-panel"><div className="save-status" role="status">{t(saveMessage)}</div>
@@ -698,47 +1082,63 @@ export function App() {
             <p role="status">{t(copyMessage)}</p>
             {copyText&&<textarea readOnly aria-label={t("手动复制疑问")} value={copyText}/>}</div>
           </div>
-          {activeReply && <section key={activeReply.id} className="reply-reader" aria-labelledby="reply-reader-title">
+          {activeReply && <section key={activeReply.id} className="reply-reader" hidden={!!sectionJump} aria-labelledby="reply-reader-title">
             <header className="reply-reader-header">
               <h2 id="reply-reader-title">{activeReply.title || t("回复")}</h2>
               <div className="reply-reader-header-actions">
                 {activeReply.childDocumentId && <a href={'/reader/'+activeReply.childDocumentId}>{t("深入阅读")}</a>}
-                <button ref={closeReplyControl} type="button" onClick={()=>setReplyView('')}>{t("收起回复")}</button>
+                <button ref={closeReplyControl} type="button" className="panel-action-button" title={t("收起回复")} aria-label={t("收起回复")} onClick={()=>setReplyView('')}><PanelActionIcon action="close"/></button>
               </div>
             </header>
-            <div className="reply-reader-scroll">
+            <div ref={replyScroll} className="reply-reader-scroll">
               <RenderedMarkdown className="linked-reply-body" markdown={activeReply.body}/>
               <div className="linked-reply-actions">
                 {activeReply.sourceId && <a href={'/reader/'+encodeURIComponent(activeReply.sourceId)}>{t("打开完整回复")}</a>}
-                <button type="button" onClick={()=>setReplyView('')}>{t("收起回复")}</button>
+                <button type="button" className="panel-action-button" title={t("收起回复")} aria-label={t("收起回复")} onClick={()=>setReplyView('')}><PanelActionIcon action="close"/></button>
               </div>
+            </div>
+          </section>}
+          {sectionJump && doc && <section className="reply-reader" aria-labelledby="section-reader-title">
+            <header className="reply-reader-header">
+              <h2 id="section-reader-title">{(sectionJump.parent ?? doc).title}</h2>
+              <div className="reply-reader-header-actions">
+                <button type="button" className="panel-action-button" title={t("关闭阅读窗")} aria-label={t("关闭阅读窗")} onClick={()=>setSectionView(null)}><PanelActionIcon action="close"/></button>
+              </div>
+            </header>
+            <div ref={sectionScroll} className="reply-reader-scroll section-reader-scroll" tabIndex={0} aria-labelledby="section-reader-title">
+              <RenderedMarkdown className="linked-reply-body" markdown={(sectionJump.parent ?? doc).markdown}
+                resolveImage={src=>({kind:'src',src:/^(https?:|data:|blob:)/i.test(src) ? src :
+                  `/api/reader/documents/${encodeURIComponent((sectionJump.parent ?? doc).id)}/asset?path=${encodeURIComponent(src)}`})}/>
+              <div ref={sectionEnd} aria-hidden="true"/>
             </div>
           </section>}
         </aside>
       </>}
-    </div>
+    </div>}
     {headingTargets.map(target=>{
       const id = target.dataset.blockId!;
-      const heading = sections.find(({heading})=>heading.id===id)?.heading;
-      if (!heading) return null;
+      const section = sections.find(({heading})=>heading.id===id);
+      if (!section) return null;
+      const {heading} = section;
       const {read, total} = sectionProgress.get(id)!;
       const actions = read === 0 ? [true] : read === total ? [false] : [true,false];
       return createPortal(<span className="heading-actions annotation-exclude" data-pinpoint-ignore="" data-print-hide="">
+        <button type="button" className="heading-question" title={t("对本节添加疑问")}
+          aria-label={`${t("对本节添加疑问")}: ${heading.content}`}
+          onPointerDown={event=>event.preventDefault()}
+          onClick={event=>{event.stopPropagation();startSectionComment(section,target);}}>?</button>
         {actions.map(isRead=>{
           const label = t(isRead ? "标记本节全部已读" : "将本节改回未读");
           return <button key={String(isRead)} type="button" className={isRead ? "heading-read" : "heading-unread"}
             disabled={!reading.ready} title={label} aria-label={`${label}: ${heading.content}`}
             onPointerDown={event=>event.preventDefault()}
-            onClick={event=>{event.stopPropagation(); markSection(id,isRead);}}>{isRead ? '✓' :
-              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24"
-                fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21 3v7h-7M20.7 10a9 9 0 1 0 0 4"/>
-              </svg>}</button>;
+            onClick={event=>{event.stopPropagation(); markSection(id,isRead);}}><ReadingActionIcon isRead={isRead}/></button>;
         })}
       </span>, target, id);
     })}
-    {currentId&&reading.selected&&<div ref={selectionToolbar} className="reading-toolbar" role="toolbar" aria-label={t("选区操作")} onPointerDown={e=>e.preventDefault()}>
-      <span>{t("已保留选区")}</span><button onClick={()=>{reading.mark(true);hostDraft?.cancel();}}>{t("标记已读")}</button>
-      <button onClick={()=>{reading.mark(false);hostDraft?.cancel();}}>{t("改回未读")}</button><button className="primary" onClick={()=>startComment()}>{t("添加疑问")}</button></div>}
+    {composerAnchor && questionComposer}
+    {currentId&&reading.selected&&!composerAnchor&&<div ref={selectionToolbar} className="reading-toolbar" role="toolbar" aria-label={t("选区操作")} onPointerDown={e=>e.preventDefault()}>
+      <span>{t("已保留选区")}</span><button type="button" title={t("标记已读")} aria-label={t("标记已读")} onClick={()=>{reading.mark(true);hostDraft?.cancel();}}><ReadingActionIcon isRead={true}/></button>
+      <button type="button" title={t("改回未读")} aria-label={t("改回未读")} onClick={()=>{reading.mark(false);hostDraft?.cancel();}}><ReadingActionIcon isRead={false}/></button><button className="primary" onClick={()=>startComment()}>{t("添加疑问")}</button></div>}
   </div>;
 }
