@@ -44,9 +44,10 @@ export function createReaderServer(options:{store:ReaderStore;html:string;port?:
           if (!body || typeof body.input!=='string' || !['text','file'].includes(body.kind)) throw new ReaderError(400,'导入数据无效');
           return json({id:store.register(body.input,body.kind==='text',body)});
         }
-        const match=/^\/api\/reader\/documents\/([^/]+)(?:\/(annotations|progress|asset|replies|library|opened))?$/.exec(url.pathname);
+        const match=/^\/api\/reader\/documents\/([^/]+)(?:\/(annotations|progress|asset|graph|replies|library|opened))?$/.exec(url.pathname);
         if (match) {
           const id=decodeURIComponent(match[1]),kind=match[2];
+          if (kind==='graph' && req.method==='GET') return json(store.graph(id));
           if (!kind && req.method==='GET') return json(store.document(id));
           if (kind==='opened' && req.method==='POST') {store.recordOpen(id);return json({ok:true});}
           if (kind==='library' && req.method==='POST') return json(store.manageDocument(id,await req.json()));

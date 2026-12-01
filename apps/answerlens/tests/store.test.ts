@@ -16,6 +16,20 @@ function fixture() {
 const descriptor=(blockId='block-1')=>({blockId,textHash:'a'.repeat(64),textLength:20});
 
 describe('AnswerLens native storage',()=>{
+  test('standalone documents link in sequence without becoming child replies', ()=>{
+    const {store,id} = fixture();
+    const second = store.register('# Chapter 2',true,{previousDocumentId:id});
+    const third = store.register('# Chapter 3',true);
+    store.manageDocument(second,{op:'sequence',direction:'next',targetId:third});
+    expect(store.document(second).sequence).toEqual({previous:{id,title:store.document(id).title},next:{id:third,title:'Chapter 3'}});
+    expect(store.document(third).ancestors).toEqual([]);
+    expect(()=>store.manageDocument(third,{op:'sequence',direction:'next',targetId:id})).toThrow('不能形成循环');
+    expect(()=>store.register('# Duplicate',true,{previousDocumentId:id})).toThrow('先解除');
+    store.manageDocument(second,{op:'sequence',direction:'next',targetId:null});
+    expect(store.document(third).sequence.previous).toBeUndefined();
+    store.manageDocument(id,{op:'delete'});
+    expect(store.document(second).sequence.previous).toBeUndefined();
+  });
   test('each tree operation scans the archive once and later calls see external changes',()=>{
     const {root,state,id,store}=fixture();
     const unrelated=store.register('# Unrelated',true);

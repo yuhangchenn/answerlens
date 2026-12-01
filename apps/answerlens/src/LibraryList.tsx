@@ -3,11 +3,12 @@ import {createPortal} from 'react-dom';
 import {api} from './api';
 import type {Translate} from './i18n';
 
-export type LibraryDocument = {id: string; title: string; createdAt?:string; lastOpenedAt?:string; archived?: boolean; folderId?: string | null; replyCount?:number; questionCount?:number; readPercent?: number};
+export type LibraryDocument = {id: string; title: string; createdAt?:string; lastOpenedAt?:string; archived?: boolean; folderId?: string | null; previousId?:string; nextId?:string; replyCount?:number; questionCount?:number; readPercent?: number};
 export type LibraryFolder = {id: string; name: string; parentId?:string|null; order?:number};
 export type LibraryData = {documents: LibraryDocument[]; folders: LibraryFolder[]};
 
-export function LibraryList({t, documents, folders, currentId, currentReadPercent, onChange, desktop}: LibraryData & {
+export function LibraryList({t, documents, folders, currentId, currentReadPercent, onChange, desktop, sequenceDocuments = documents}: LibraryData & {
+  sequenceDocuments?: LibraryDocument[];
   desktop?: {selected:string[]; select:(id:string,range:boolean)=>void; archived:boolean};
   t: Translate; currentId: string; currentReadPercent?: number; onChange: (data: LibraryData) => void;
 }) {
@@ -42,6 +43,8 @@ export function LibraryList({t, documents, folders, currentId, currentReadPercen
       window.removeEventListener('resize',closeOnLayoutChange);
     };
   },[menu,menuOpen]);
+  const [sequenceDirection,setSequenceDirection] = useState<'previous' | 'next' | null>(null);
+  const [sequenceQuery,setSequenceQuery] = useState('');
   const [moving,setMoving] = useState(false);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
@@ -51,7 +54,7 @@ export function LibraryList({t, documents, folders, currentId, currentReadPercen
     setBusy(true); setError('');
     try {
       onChange(await api(path,data));
-      setMenu(''); setMoving(false);setRenameTitle(null);
+      setMenu(''); setMoving(false);setRenameTitle(null);setSequenceDirection(null);
       done?.();
     } catch (error) {
       setError((error as Error).message);
@@ -108,12 +111,38 @@ export function LibraryList({t, documents, folders, currentId, currentReadPercen
               const above = window.innerHeight-rect.bottom < 190 && rect.top > 190;
               menuTrigger.current = trigger;
               setMenuPosition({top:above ? rect.top-6 : rect.bottom+6,right:Math.max(8,window.innerWidth-rect.right),above});
-              setMenu(menu===item.id?'':item.id);setMoving(false);setRenameTitle(null);setError('');
+              setMenu(menu===item.id?'':item.id);setMoving(false);setRenameTitle(null);setSequenceDirection(null);setError('');
             }}>⋯</button>
         </div>
         {menu===item.id && renameTitle === null && createPortal(<div className="library-actions library-popover" ref={menuPanel}
           style={{top:menuPosition.top,right:menuPosition.right,transform:menuPosition.above ? 'translateY(-100%)' : undefined}}>
           <button type="button" disabled={busy} onClick={()=>{setMoving(false);setRenameTitle(title);}}>{t('重命名')}</button>
+          {(['previous','next'] as const).map(direction=><button key={direction} type="button" disabled={busy}
+            onClick={()=>{setSequenceDirection(direction);setSequenceQuery('');setMoving(false);setError('');}}>
+            {t(direction === 'previous' ? '设置上一篇' : '设置下一篇')}
+          </button>)}
+          {sequenceDirection && (() => {
+            const linkedId = sequenceDirection === 'previous' ? item.previousId : item.nextId;
+            const linked = sequenceDocuments.find(doc=>doc.id===linkedId);
+            const candidates = sequenceDocuments.filter(doc=>doc.id!==item.id &&
+              !(sequenceDirection === 'previous' ? doc.nextId : doc.previousId) &&
+              doc.title.toLocaleLowerCase().includes(sequenceQuery.trim().toLocaleLowerCase()));
+            return <div className="sequence-picker">
+              {linkedId ? <>
+                <span>{linked?.title ?? linkedId}</span>
+                <button type="button" disabled={busy} onClick={()=>void manage(item.id,{op:'sequence',direction:sequenceDirection,targetId:null})}>{t('解除关联')}</button>
+              </> : <>
+                <input autoFocus type="search" aria-label={t('搜索文档')} placeholder={t('搜索文档')} value={sequenceQuery}
+                  onChange={event=>setSequenceQuery(event.currentTarget.value)}/>
+                <div className="sequence-candidates">
+                  {candidates.map(candidate=><button type="button" key={candidate.id} disabled={busy}
+                    onClick={()=>void manage(item.id,{op:'sequence',direction:sequenceDirection,targetId:candidate.id})}>{candidate.title}</button>)}
+                  {!candidates.length && <small>{t('没有可连接的文档')}</small>}
+                </div>
+              </>}
+              {error && <small role="alert">{t(error)}</small>}
+            </div>;
+          })()}
           {moving ? <select autoFocus aria-label={t('移动到文件夹')} value={item.folderId ?? ''} disabled={busy}
             onChange={event=>void manage(item.id,{op:'move',folderId:event.currentTarget.value || null})}>
             <option value="">{t('未分类')}</option>

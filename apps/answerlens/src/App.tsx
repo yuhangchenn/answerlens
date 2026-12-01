@@ -1,3 +1,4 @@
+import {openPdf, pdfStorage, PdfPages, type OpenPdf, type PdfFile} from './PdfPane';
 import {LibraryWorkspace} from './LibraryWorkspace';
 import {LibraryList, type LibraryData, type LibraryDocument, type LibraryFolder} from './LibraryList';
 import {translate,type Language,type Translate} from './i18n';
@@ -8,6 +9,8 @@ import {parseMarkdownToBlocks} from '@plannotator/ui/utils/parser';
 import {configurePlannotatorUI} from '@plannotator/ui/configure';
 import '@plannotator/ui/utils/math-eager';
 import type {Annotation,HostDraft} from '@plannotator/ui/types';
+import {EquationReader} from './EquationReader';
+import {RelationshipGraph} from './RelationshipGraph';
 import {api} from './api';
 import {useReading} from './useReading';
 import {ReplyImport} from './ReplyImport';
@@ -72,6 +75,7 @@ const accentPalettes = [
   {id:'mist-blue',label:'雾蓝',dark:'#91b4db',light:'#345d89'},
   {id:'sage-green',label:'鼠尾草绿',dark:'#99b895',light:'#3e644b'},
   {id:'dusk-purple',label:'暮紫',dark:'#b4a5cf',light:'#655185'},
+  {id:'obsidian-purple',label:'Obsidian 紫',dark:'#a88bfa',light:'#7852c8'},
   {id:'rosewood',label:'玫瑰棕',dark:'#ca9fa8',light:'#854c5c'},
 ];
 
@@ -344,11 +348,32 @@ export function App() {
       setRenamingTitle(false);
     }
   }
+  const [nextDraft,setNextDraft] = useState<{markdown:string;title?:string}|null>(null);
+  const [nextSaving,setNextSaving] = useState(false);
+  const [nextError,setNextError] = useState('');
+  async function addNextChapter(event:React.FormEvent, title:string) {
+    event.preventDefault();
+    if (!doc || !nextDraft?.markdown.trim() || nextSaving) return;
+    setNextSaving(true);
+    setNextError('');
+    try {
+      const result = await api('/register',{kind:'text',input:nextDraft.markdown,title,previousDocumentId:doc.id});
+      location.assign('/reader/'+encodeURIComponent(result.id));
+    } catch (error) {
+      setNextError((error as Error).message);
+      setNextSaving(false);
+    }
+  }
   function updateLibrary(data: LibraryData) {
     setDocuments(data.documents);
     setFolders(data.folders ?? []);
     setDoc((old:any)=>old ? {...old,
       title:data.documents.find(item=>item.id===old.id)?.title ?? old.title,
+      sequence:data.documents.some(item=>item.id===old.id) ? (() => {
+        const item = data.documents.find(item=>item.id===old.id)!;
+        return {previous:data.documents.find(candidate=>candidate.id===item.previousId),
+          next:data.documents.find(candidate=>candidate.id===item.nextId)};
+      })() : old.sequence,
       ancestors:old.ancestors?.map(ancestor=>({...ancestor,
         title:data.documents.find(item=>item.id===ancestor.id)?.title ?? ancestor.title})),
     } : old);
@@ -390,6 +415,57 @@ export function App() {
   const sectionEnd = useRef<HTMLDivElement>(null);
   const sectionDragType = 'application/x-answerlens-heading';
   const parentDragType = 'application/x-answerlens-parent';
+  const [pdfPreview,setPdfPreview] = useState<OpenPdf | null>(null);
+  const pdfRequest = useRef(0);
+  const pdfWrites = useRef<Promise<unknown>>(Promise.resolve());
+  const pdfPositionKey = `answerlens-pdf-position:${encodeURIComponent(currentId)}`;
+  function writePdf(work:(store:IDBObjectStore)=>IDBRequest) {
+    const write = pdfWrites.current.catch(()=>{}).then(()=>pdfStorage('readwrite',work));
+    pdfWrites.current = write;
+    return write;
+  }
+  function closePdf() {
+    ++pdfRequest.current;
+    setPdfPreview(null);
+    void writePdf(store=>store.delete(currentId)).catch(()=>setPreviewError('无法保存 PDF 阅读窗'));
+  }
+  async function showPdf(file:PdfFile, request:number, persist:boolean) {
+    try {
+      const opened = await openPdf(file);
+      if (request !== pdfRequest.current) {
+        await opened.destroy();
+        return;
+      }
+      setPdfPreview(opened);
+      if (persist) {
+        try {await writePdf(store=>store.put(file,currentId));}
+        catch {if (request === pdfRequest.current) setPreviewError('无法保存 PDF 阅读窗');}
+      }
+    } catch {
+      if (request === pdfRequest.current) setPreviewError('无法打开 PDF');
+    }
+  }
+  useEffect(()=>{
+    if (!currentId || !globalThis.indexedDB) return;
+    const request = ++pdfRequest.current;
+    void pdfStorage('readonly',store=>store.get(currentId)).then(file=>{
+      if (file && request === pdfRequest.current) void showPdf(file,request,false);
+    }).catch(()=>{});
+    return ()=>{++pdfRequest.current;};
+  },[]);
+  useEffect(()=>()=>{if (pdfPreview) void pdfPreview.destroy();},[pdfPreview]);
+  useEffect(()=>{
+    if (!currentId) return;
+    function preventFileNavigation(event: DragEvent) {
+      if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
+    }
+    window.addEventListener('drop',preventFileNavigation);
+    window.addEventListener('dragover',preventFileNavigation);
+    return ()=>{
+      window.removeEventListener('drop',preventFileNavigation);
+      window.removeEventListener('dragover',preventFileNavigation);
+    };
+  },[]);
   function startPreviewDrag(event: React.DragEvent, type: string, id: string) {
     draggedItem.current = {type,id};
     event.dataTransfer.effectAllowed = 'copy';
@@ -467,10 +543,12 @@ export function App() {
     end.style.height = `${Math.max(0, Math.ceil(top + scroll.clientHeight - scroll.scrollHeight))}px`;
     scroll.scrollTop = top;
   }, [sectionJump]);
-  usePaneScroll(sectionScroll, sectionJump ? sectionScrollKey : null);
-  usePaneScroll(replyScroll, doc && activeReply && !sectionJump ? `${paneKey}:reply:${activeReply.id}` : null);
-  usePaneScroll(notesList, doc && !activeReply && !sectionJump ? `${paneKey}:notes` : null);
+  usePaneScroll(sectionScroll, sectionJump && !pdfPreview ? sectionScrollKey : null);
+  usePaneScroll(replyScroll, doc && activeReply && !sectionJump && !pdfPreview ? `${paneKey}:reply:${activeReply.id}` : null);
+  usePaneScroll(notesList, doc && !activeReply && !sectionJump && !pdfPreview ? `${paneKey}:notes` : null);
   function openReply(reply: SavedReply, control?: HTMLButtonElement) {
+    if (pdfPreview) closePdf();
+    else ++pdfRequest.current;
     setSectionView(null);
     if (activeReply?.id === reply.id) return;
     const returnControl = control ?? notesList.current?.querySelector<HTMLButtonElement>(
@@ -634,8 +712,16 @@ export function App() {
   const [composerAnchor, setComposerAnchor] = useState<{x:number;top:number;bottom:number} | null>(null);
   const composerPopup = useRef<HTMLDivElement>(null);
   const composerInput = useRef<HTMLTextAreaElement>(null);
+  const selectNewQuestion = useRef(false);
+  function prefillQuestion() {
+    selectNewQuestion.current = true;
+    setText(t('能把这里解释得更清楚一些吗？'));
+  }
   useLayoutEffect(() => {
-    if (composer) composerInput.current?.focus({preventScroll:true});
+    if (!composer || !composerInput.current) return;
+    composerInput.current.focus({preventScroll:true});
+    if (selectNewQuestion.current) composerInput.current.select();
+    selectNewQuestion.current = false;
   }, [composer]);
   const selectionToolbar = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -685,7 +771,7 @@ export function App() {
       try {
         const latest=await api('/documents/'+currentId);
         if(latest.documentHash!==docRef.current?.documentHash){setError('正文已修改，请重新打开文档以继续阅读。');return;}
-        setDoc((old:any)=>old?{...old,title:latest.title,ancestors:latest.ancestors,annotations:JSON.stringify(old.annotations)===JSON.stringify(latest.annotations)?old.annotations:latest.annotations,progress:latest.progress,replies:latest.replies}:old);
+        setDoc((old:any)=>old?{...old,title:latest.title,ancestors:latest.ancestors,sequence:latest.sequence,annotations:JSON.stringify(old.annotations)===JSON.stringify(latest.annotations)?old.annotations:latest.annotations,progress:latest.progress,replies:JSON.stringify(old.replies)===JSON.stringify(latest.replies)?old.replies:latest.replies}:old);
       }catch(e:any){setSaveMessage('连接中断 · '+e.message);}
     },5000);return()=>clearInterval(interval);
   },[failed]);
@@ -735,7 +821,7 @@ export function App() {
       setComposerAnchor(global ? null : anchorForQuestion(annotation));
       const quoteBlockIds = global ? undefined : reading.selected?.changes.map((change:any)=>change.blockId);
       setComposer(quoteBlockIds?.length ? {...annotation, quoteBlockIds} : annotation);
-      setText('');
+      prefillQuestion();
     }
   }
   function startSectionComment(section: typeof sections[number], target: HTMLElement) {
@@ -756,7 +842,7 @@ export function App() {
       originalText:headingText || section.heading.content, startOffset:0,
       endOffset:(headingText || section.heading.content).length, createdA:Date.now(), sectionQuote,
     });
-    setText('');
+    prefillQuestion();
   }
   function saveComment() {
     if(!text.trim() || !composer)return;
@@ -800,7 +886,7 @@ export function App() {
       setSaveMessage('');
       setComposerAnchor(draft.annotation.type === 'GLOBAL_COMMENT' ? null : anchorForQuestion(draft.annotation));
       setComposer(draft.annotation);
-      setText('');
+      prefillQuestion();
     }
   };
   function quoteFor(annotation:any) {
@@ -817,6 +903,8 @@ export function App() {
               }}/>
             {composerAnchor && saveMessage.startsWith("未保存") && <p role="alert">{t(saveMessage)}</p>}
             <div className="line"><button disabled={saving} onClick={dismissComposer}>{t("取消")}</button><button className="primary" onClick={saveComment} disabled={saving||!text.trim()}>{t(saving?'保存中…':'保存疑问')}</button></div></div>;
+  const nextTitle = nextDraft?.title ?? /^#{1,6}\s+(.+)$/m.exec(nextDraft?.markdown ?? '')?.[1]
+    ?.replace(/^\*\*|\*\*$/g,'').slice(0,200) ?? '';
   return <div className="answerlens-shell" ref={shell}>
     {copiedHighlightSelectors && <style>{`${copiedHighlightSelectors} {
       background: transparent !important;
@@ -960,6 +1048,7 @@ export function App() {
               onClick={()=>container.current?.querySelector(`[data-block-id="${heading.id}"]`)?.scrollIntoView({block:'start'})}>{title}</button>
 
         })}</div>
+          {!library && doc && <RelationshipGraph key={doc.id} id={doc.id} english={language==='en'} revision={doc.replies} library={documents}/>}
         </nav>
       </div>
       {<>
@@ -988,10 +1077,36 @@ export function App() {
           onAddAnnotation={annotation=>mutate({op:'upsert',annotation})} onSelectAnnotation={selectQuestionFromBody} selectedAnnotationId={selectedNote}
           mode="selection" inputMethod="drag" clickAWord={false} taterMode={false} maxWidth={880} allowImages={false}
           quickLabels={false} disableCodePathValidation onHostDraft={onDraft} onDeleteAnnotation={id=>mutate({op:'delete',id})}
-          onEditAnnotation={(id,updates)=>{const old=notes.find(n=>n.id===id);if(old)mutate({op:'upsert',annotation:{...old,...updates}});}}/> : <div className="loading">{t("正在打开回答…")}</div>}</main>
+          onEditAnnotation={(id,updates)=>{const old=notes.find(n=>n.id===id);if(old)mutate({op:'upsert',annotation:{...old,...updates}});}}/> : <div className="loading">{t("正在打开回答…")}</div>}
+          {doc?.sequence && !doc.ancestors?.length && <footer className="chapter-navigation">
+            <nav aria-label={t('前后篇')}>
+              {doc.sequence.previous && <a href={'/reader/'+encodeURIComponent(doc.sequence.previous.id)}>
+                {t('上一篇')} · {doc.sequence.previous.title}
+              </a>}
+              {doc.sequence.next ? <a href={'/reader/'+encodeURIComponent(doc.sequence.next.id)}>
+                {t('下一篇')} · {doc.sequence.next.title}
+              </a> : !nextDraft && <button type="button" onClick={()=>{setNextDraft({markdown:''});setNextError('');}}>
+                {t('粘贴添加下一篇')}
+              </button>}
+            </nav>
+            {nextDraft && !doc.sequence.next && <form className="composer" onSubmit={event=>void addNextChapter(event,nextTitle.trim())}>
+              <textarea autoFocus aria-label={t('粘贴 Markdown 回答')} placeholder={t('在这里粘贴回答…')}
+                value={nextDraft.markdown} readOnly={nextSaving}
+                onChange={event=>setNextDraft({...nextDraft,markdown:event.target.value})}/>
+              <label>{t('文档标题')} <input maxLength={200} value={nextTitle} readOnly={nextSaving}
+                onChange={event=>setNextDraft({...nextDraft,title:event.target.value})}/></label>
+              {nextError && <p role="alert">{t(nextError)}</p>}
+              <div className="line">
+                <button type="button" disabled={nextSaving} onClick={()=>setNextDraft(null)}>{t('取消')}</button>
+                <button type="submit" className="primary" disabled={nextSaving || !nextDraft.markdown.trim()}>{t('保存下一篇')}</button>
+              </div>
+            </form>}
+          </footer>}
+        </main>
         <aside className="notes-panel" data-section-drop={sectionDrop || undefined}
           onDragOver={event=>{
-            if (!draggedItem.current || !event.dataTransfer.types.includes(draggedItem.current.type)) return;
+            const types = event.dataTransfer.types;
+            if (!types.includes('Files') && (!draggedItem.current || !types.includes(draggedItem.current.type))) return;
             event.preventDefault();
             event.dataTransfer.dropEffect = 'copy';
             setSectionDrop(true);
@@ -1004,17 +1119,34 @@ export function App() {
           onDrop={event=>{
             const item = draggedItem.current;
             endPreviewDrag();
+            if (event.dataTransfer.types.includes('Files')) {
+              event.preventDefault();
+              const files = event.dataTransfer.files;
+              const request = ++pdfRequest.current;
+              if (files.length !== 1 || (!/\.pdf$/i.test(files[0].name) && files[0].type !== 'application/pdf')) {
+                setPreviewError('请拖入一个 PDF 文件');
+                return;
+              }
+              ++previewRequest.current;
+              setPreviewError('');
+              void showPdf({id:crypto.randomUUID(),name:files[0].name,blob:files[0]},request,true);
+              return;
+            }
             if (!item || event.dataTransfer.getData(item.type) !== item.id) return;
             event.preventDefault();
             if (item.type === parentDragType && doc?.ancestors?.some((ancestor: {id:string})=>ancestor.id === item.id)) {
+              if (pdfPreview) closePdf();
+              else ++pdfRequest.current;
               void openParentPreview(item.id);
             } else if (item.type === sectionDragType && sections.some(({heading})=>heading.id === item.id)) {
+              if (pdfPreview) closePdf();
+              else ++pdfRequest.current;
               setSectionView(item.id);
             }
           }}>
           <PanelResize panel="notes" label={t("调整疑问栏宽度")} direction={-1} resize={resizeNotes}/>
           {previewError && <p role="alert">{t(previewError)}</p>}
-          <div className="notes-overview" hidden={!!activeReply || !!sectionJump}>
+          <div className="notes-overview" hidden={!!activeReply || !!sectionJump || !!pdfPreview}>
           <div className="progress-card">
           <div className="line"><h2>{t("阅读进度")}</h2><strong>{reading.percent}%</strong></div>
           <progress className="reading-progress" aria-label={t("阅读进度")} value={reading.percent} max={100}/>
@@ -1082,7 +1214,7 @@ export function App() {
             <p role="status">{t(copyMessage)}</p>
             {copyText&&<textarea readOnly aria-label={t("手动复制疑问")} value={copyText}/>}</div>
           </div>
-          {activeReply && <section key={activeReply.id} className="reply-reader" hidden={!!sectionJump} aria-labelledby="reply-reader-title">
+          {activeReply && <section key={activeReply.id} className="reply-reader" hidden={!!sectionJump || !!pdfPreview} aria-labelledby="reply-reader-title">
             <header className="reply-reader-header">
               <h2 id="reply-reader-title">{activeReply.title || t("回复")}</h2>
               <div className="reply-reader-header-actions">
@@ -1098,7 +1230,7 @@ export function App() {
               </div>
             </div>
           </section>}
-          {sectionJump && doc && <section className="reply-reader" aria-labelledby="section-reader-title">
+          {sectionJump && doc && <section className="reply-reader" hidden={!!pdfPreview} aria-labelledby="section-reader-title">
             <header className="reply-reader-header">
               <h2 id="section-reader-title">{(sectionJump.parent ?? doc).title}</h2>
               <div className="reply-reader-header-actions">
@@ -1112,6 +1244,18 @@ export function App() {
               <div ref={sectionEnd} aria-hidden="true"/>
             </div>
           </section>}
+          {pdfPreview && <section className="reply-reader" aria-labelledby="pdf-reader-title">
+            <header className="reply-reader-header">
+              <h2 id="pdf-reader-title">{pdfPreview.name}</h2>
+              <div className="reply-reader-header-actions">
+                <button type="button" className="panel-action-button" title={t("关闭阅读窗")}
+                  aria-label={t("关闭阅读窗")} onClick={()=>{setPreviewError('');closePdf();}}><PanelActionIcon action="close"/></button>
+              </div>
+            </header>
+            <PdfPages key={pdfPreview.id} file={pdfPreview} positionKey={pdfPositionKey} t={t}/>
+          </section>}
+        {doc && <EquationReader key={doc.id} main={doc} section={sectionJump ? sectionJump.parent ?? doc : undefined} english={language==='en'}
+            reply={activeReply ? {id:activeReply.childDocumentId || activeReply.id,title:activeReply.title || t("回复"),markdown:activeReply.body}:undefined}/>}
         </aside>
       </>}
     </div>}

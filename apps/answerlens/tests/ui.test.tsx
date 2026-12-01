@@ -1,3 +1,4 @@
+import {translate} from '../src/i18n';
 import {afterEach,expect,test} from 'bun:test';
 import React,{act} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
@@ -211,6 +212,12 @@ test.skipIf(!hasDom)('native AnswerLens renders KaTeX and restored notes, edits/
     });
     expect(host.querySelector('.section-reader-scroll')?.textContent).toContain('父文档原文');
     expect(location.pathname).toBe('/reader/sample');
+    const invalidFileDrop = Object.defineProperty(new Event('drop',{bubbles:true,cancelable:true}), 'dataTransfer', {
+      value:{types:['Files'],files:[new File(['text'],'notes.txt',{type:'text/plain'})]},
+    });
+    await act(async()=>{dropPanel.dispatchEvent(invalidFileDrop);});
+    expect(invalidFileDrop.defaultPrevented).toBe(true);
+    expect(dropPanel.querySelector('[role="alert"]')?.textContent).toBe('请拖入一个 PDF 文件');
     const originalPageScroll = window.scrollY;
     await dragToReader(1);
     const sectionReader = host.querySelector<HTMLElement>('.section-reader-scroll')!;
@@ -300,6 +307,9 @@ test.skipIf(!hasDom)('native AnswerLens renders KaTeX and restored notes, edits/
     let question=host.querySelector('.selection-composer textarea') as HTMLTextAreaElement;
     expect(question.closest('.notes-panel')).toBeNull();
     expect(document.activeElement).toBe(question);
+    expect(question.value).toBe('能把这里解释得更清楚一些吗？');
+    expect(question.selectionStart).toBe(0);
+    expect(question.selectionEnd).toBe(question.value.length);
     expect(host.querySelector('.reading-toolbar')).toBeNull();
     await act(async()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(question,'这个词为什么这样用？');question.dispatchEvent(new Event('input',{bubbles:true}));});
     const enter = (options: KeyboardEventInit = {}) => question.dispatchEvent(
@@ -472,6 +482,14 @@ test.skipIf(!hasDom)('native AnswerLens renders KaTeX and restored notes, edits/
     await act(async()=>{follow(1).click();});
     expect(input(1).value).toBe('#88aa77');
     await setLanguage('en');
+    const globalQuestion = [...host.querySelectorAll('button')].find(button=>button.textContent===translate('en','＋ 整体疑问'))!;
+    await act(async()=>{globalQuestion.click();});
+    const defaultInput = host.querySelector<HTMLTextAreaElement>('.composer textarea')!;
+    expect(defaultInput.value).toBe('Could you explain this more clearly?');
+    await act(async()=>{
+      defaultInput.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+    });
+    expect(state.annotations.annotations.at(-1).text).toBe('Could you explain this more clearly?');
     await dragToReader(1);
     const paneBeforeReload = host.querySelector<HTMLElement>('.section-reader-scroll')!;
     paneBeforeReload.scrollTop = 76;
@@ -502,5 +520,13 @@ test.skipIf(!hasDom)('native AnswerLens renders KaTeX and restored notes, edits/
     expect(input(1).value).toBe('#d5d9e0');
     await act(async()=>{await new Promise(resolve=>setTimeout(resolve,200));});
     expect(outline().map(button=>button.title)).toEqual(['已读 100%', '已读 100%', '已读 0%']);
+    state.ancestors = [];
+    state.sequence = {previous:{id:'chapter-one',title:'Chapter 1'}};
+    await act(async()=>{root!.unmount();root=createRoot(host!);root.render(<App/>);});
+    const chapterNav = host.querySelector('.chapter-navigation')!;
+    expect(chapterNav.querySelector('a')?.getAttribute('href')).toBe('/reader/chapter-one');
+    await act(async()=>{chapterNav.querySelector<HTMLButtonElement>('button')!.click();});
+    expect(chapterNav.querySelector('textarea')).not.toBeNull();
+    expect(chapterNav.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
   } finally {(globalThis as any).Highlight=oldHighlight;Object.defineProperty(globalThis,'CSS',{configurable:true,value:oldCSS});}
 });
