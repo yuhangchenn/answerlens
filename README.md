@@ -6,6 +6,10 @@
 
 AnswerLens is a Mac reader for long AI-generated answers. In a chat thread, a follow-up can push the original explanation far up the page. When you return to a tricky sentence or formula, you have to scroll back and work out which reply went with it. AnswerLens keeps the answer, your questions, and the replies together.
 
+## Read side by side
+
+Drag a heading from the outline into the right pane to reopen the full document at that section. Drag a parent title from the breadcrumb trail to read an earlier document in the same pane. The main text stays where you left it. AnswerLens restores the right pane and its scroll position when you reopen the document.
+
 ## Read, ask, and follow up
 
 1. **Read by section.** Paste the answer as Markdown or open a file. Equations render in place. Use the outline to jump between sections and mark passages or whole sections as read.
@@ -16,11 +20,11 @@ AnswerLens is a Mac reader for long AI-generated answers. In a chat thread, a fo
 
 ## Install on an Apple silicon Mac
 
-Download the [Apple silicon release](https://github.com/yuhangchenn/answerlens/releases/tag/v0.2.1), then extract it and run the included executable from Terminal.
+Download the [Apple silicon release](https://github.com/yuhangchenn/answerlens/releases/tag/v0.3.0), then extract it and run the included executable from Terminal.
 
 ```sh
-tar -xzf answerlens-v0.2.1-macos-arm64.tar.gz
-cd answerlens-v0.2.1-macos-arm64
+tar -xzf answerlens-v0.3.0-macos-arm64.tar.gz
+cd answerlens-v0.3.0-macos-arm64
 ./answerlens library
 ```
 
@@ -63,6 +67,10 @@ AnswerLens is an independent fork of Plannotator v0.29.8. It uses upstream Markd
 
 AnswerLens 是一个面向 Mac 的长篇 AI 回答阅读器。在聊天网页里，追问几轮后，原回答常常被推到很上面。想回看某句话或公式时，还要找它对应的回复。AnswerLens 把原文、你的疑问和 AI 的回复关联在一起，方便边读边问。
 
+### 分屏阅读
+
+把左侧目录项拖到右栏，即可打开当前文档全文并定位到该节。想回顾前面的回答时，把顶部路径里的父文档标题拖到右栏即可。主栏停在原来的位置，重开文档时也会恢复右栏内容和滚动位置。
+
 ### 阅读与追问
 
 1. **按章节阅读。** 粘贴 Markdown 或打开文件。公式会直接渲染，可以用目录跳转，并把选中的段落或整个章节标为已读。
@@ -73,11 +81,11 @@ AnswerLens 是一个面向 Mac 的长篇 AI 回答阅读器。在聊天网页里
 
 ### 在 Apple 芯片 Mac 上安装
 
-下载 [Apple 芯片版](https://github.com/yuhangchenn/answerlens/releases/tag/v0.2.1)，在终端解压并启动。
+下载 [Apple 芯片版](https://github.com/yuhangchenn/answerlens/releases/tag/v0.3.0)，在终端解压并启动。
 
 ```sh
-tar -xzf answerlens-v0.2.1-macos-arm64.tar.gz
-cd answerlens-v0.2.1-macos-arm64
+tar -xzf answerlens-v0.3.0-macos-arm64.tar.gz
+cd answerlens-v0.3.0-macos-arm64
 ./answerlens library
 ```
 

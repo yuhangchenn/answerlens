@@ -16,6 +16,34 @@ function fixture() {
 const descriptor=(blockId='block-1')=>({blockId,textHash:'a'.repeat(64),textLength:20});
 
 describe('AnswerLens native storage',()=>{
+  test('each tree operation scans the archive once and later calls see external changes',()=>{
+    const {root,state,id,store}=fixture();
+    const unrelated=store.register('# Unrelated',true);
+    let scans=0;
+    class CountingStore extends ReaderStore {
+      protected override scanArchive() {scans++;return super.scanArchive();}
+    }
+    const indexed=new CountingStore(root,state);
+    let parent=id;
+    for(let depth=0;depth<30;depth++) {
+      const child='reply-depth-'+depth;
+      const folder=join(root,child);
+      mkdirSync(folder);
+      writeFileSync(join(folder,'source.md'),'Reply '+depth);
+      writeFileSync(join(folder,'document.json'),JSON.stringify({
+        kind:'reply',rootId:id,parentDocumentId:parent,parentQuestionId:'question',replyId:child,
+      }));
+      parent=child;
+    }
+    expect(indexed.document(id).replies[0].descendantCount).toBe(29);
+    expect(scans).toBe(1);
+    rmSync(join(root,parent),{recursive:true});
+    expect(indexed.list().find(item=>item?.id===id)?.replyCount).toBe(29);
+    expect(scans).toBe(2);
+    expect(indexed.manageDocument(id,{op:'delete'}).documents.map(item=>item?.id)).toEqual([unrelated]);
+    expect(scans).toBe(3);
+  });
+
   test('a clean install uses the local archive and a single existing OneDrive archive is reused',()=>{
     const {folder} = fixture();
     const local = join(folder,'Library','Application Support','AnswerLens','Archive');
@@ -39,6 +67,21 @@ describe('AnswerLens native storage',()=>{
     const original=join(folder,'中文 $(whoami).md');writeFileSync(original,'\\(x_i\\)');
     const second=store.register(original);expect(second).not.toBe(id);expect(readFileSync(original,'utf8')).toBe('\\(x_i\\)');
   });
+  test('legacy folders, import destinations and interrupted library changes recover',()=>{
+    const {root,state,store,id} = fixture();
+    writeFileSync(join(root,'.library-folders.json'),JSON.stringify([{id:'legacy',name:'Legacy'}]));
+    expect(store.library().folders[0]).toMatchObject({id:'legacy',parentId:null,order:0});
+    const imported=store.register('# Draft',true,{folderId:'legacy',title:'Saved title'});
+    expect(store.library().documents.find(item=>item?.id===imported)).toMatchObject({folderId:'legacy',title:'Saved title'});
+    expect(()=>store.register('# Draft',true,{folderId:'missing'})).toThrow(ReaderError);
+    const journal=join(root,'.library-operation.json');
+    writeFileSync(journal,JSON.stringify({documents:[[id,{archived:true}],[imported,{folderId:null}]],folders:[]}));
+    const reopened=new ReaderStore(root,state);
+    expect(reopened.library().documents.find(item=>item?.id===id)?.archived).toBe(true);
+    expect(reopened.library().documents.find(item=>item?.id===imported)?.folderId).toBeNull();
+    expect(reopened.library().folders).toEqual([]);
+    expect(existsSync(journal)).toBe(false);
+  });
   test('library classification and archive persist, and deletion removes only the managed copy',()=>{
     const {folder,root,state,store,id} = fixture();
     const original = join(folder, 'original.md');
@@ -46,6 +89,18 @@ describe('AnswerLens native storage',()=>{
     const managed = store.register(original);
     const {folders:[category]} = store.createFolder('Course notes');
     expect(store.library().documents.find(item=>item?.id===id)).toMatchObject({archived:false,folderId:null});
+    const child = store.manageFolder({op:'create',name:'Nested',parentId:category.id}).folders.find(folder=>folder.name==='Nested')!;
+    expect(()=>store.manageFolder({op:'move',id:category.id,parentId:child.id})).toThrow(ReaderError);
+    store.manageDocuments({op:'move',ids:[managed],folderId:child.id});
+    store.manageFolder({op:'delete',id:child.id});
+    expect(store.list().find(item=>item?.id===managed)?.folderId).toBe(category.id);
+    store.recordOpen(managed);
+    expect(store.list().find(item=>item?.id===managed)?.lastOpenedAt).toBeTruthy();
+    const originalDocument = store.document(managed);
+    expect(()=>store.manageDocument(managed,{op:'rename',title:'  '})).toThrow(ReaderError);
+    store.manageDocument(managed,{op:'rename',title:'  自定义标题  '});
+    expect(store.document(managed)).toMatchObject({title:'自定义标题',documentHash:originalDocument.documentHash});
+    expect(store.list().find(item=>item?.id===managed)?.title).toBe('自定义标题');
     store.manageDocument(managed,{op:'move',folderId:category.id});
     store.manageDocument(managed,{op:'archive',archived:true});
     const reopened = new ReaderStore(root,state);

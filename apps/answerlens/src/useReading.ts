@@ -37,7 +37,7 @@ export function useReading(doc:any,container:any,onProgress:(p:any)=>void) {
       for (const segment of model.segments) {
         if (!segment.atom) continue;
         const isRead = ranges.some(([start,end]: number[]) => start <= segment.start && end >= segment.end);
-        segment.node.toggleAttribute('data-answerlens-math-unread', valid.current && !segment.annotated && !isRead);
+        segment.node.toggleAttribute('data-answerlens-math-unread', valid.current && !isRead);
       }
       if(valid.current)for(const range of unreadRanges(model,ranges))highlight.add(range);
     }

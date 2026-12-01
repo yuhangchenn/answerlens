@@ -23,7 +23,7 @@ export function splitReplies(markdown, documentId, questionIds) {
   const counts = new Map();
   const expected = new Map(questionIds.map(id => [replyMarker(documentId, id), id]));
   const candidates = headings.flatMap(({index, marker, title}, i) => {
-    if (!marker && !/^问题\s*\d+\b/.test(title)) return [];
+    if (!marker && !/^(?:问题\s*|Question\s+)\d+\b/i.test(title)) return [];
     const token = marker?.[0].trim();
     if (token) counts.set(token, (counts.get(token) || 0) + 1);
     const body = lines.slice(index + 1, headings[i+1]?.index).join('\n').trim();

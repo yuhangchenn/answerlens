@@ -88,7 +88,7 @@ export class ReaderStore {
     const folder = join(this.stateRoot, 'backups'); mkdirSync(folder, { recursive: true, mode: 0o700 });
     atomicJson(join(folder, id + '-' + kind + '-' + Date.now() + '-' + randomUUID().slice(0,8) + '.json'), value);
   }
-  register(input: string, clipboard = false): string {
+  register(input: string, clipboard = false, options: {folderId?: unknown; title?: unknown} = {}): string {
     let source = '', title = '剪贴板回答', originalPath: string | null = null;
     if (clipboard) source = input;
     else {
@@ -113,10 +113,14 @@ export class ReaderStore {
     if (!source.trim()) throw new ReaderError(400, clipboard ? '剪贴板中没有文字' : '文档内容为空');
     if (this.root !== localArchive() && !existsSync(dirname(this.root))) throw new ReaderError(503, '归档文件夹不可用');
     mkdirSync(this.root, { recursive: true });
+    this.recoverLibrary();
+    const folderId = options.folderId ?? null;
+    if (folderId !== null && !this.folders().some(folder=>folder.id===folderId)) throw new ReaderError(400,'文件夹不存在');
+    const customTitle = options.title === undefined || options.title === '' ? undefined : this.validTitle(options.title);
     const id = new Date().toISOString().replace(/[:.]/g, '-').slice(0,19) + '_' + randomUUID().slice(0,8);
     const folder = join(this.root, id); mkdirSync(folder, { mode: 0o700 });
     writeFileSync(join(folder, 'source.md'), normalizeMarkdown(source), { mode: 0o600 });
-    atomicJson(join(folder, 'document.json'), { version: 1, title, originalPath, createdAt: new Date().toISOString() });
+    atomicJson(join(folder, 'document.json'), { version: 1, title, customTitle, folderId, originalPath, createdAt: new Date().toISOString() });
     return id;
   }
   private source(id: string, expected?: string) {
@@ -138,7 +142,8 @@ export class ReaderStore {
       atomicJson(join(folder,'annotations.json'),saved);
     return saved;
   }
-  saveAnnotation(id: string, data: any) {
+  saveAnnotation(id:string,data:any) { return this.withIndex(()=>this.saveAnnotationIndexed(id,data)); }
+  private saveAnnotationIndexed(id:string,data:any) {
     const {folder,documentHash} = this.source(id,data.documentHash);
     if (!hashPattern.test(data.documentHash || '')) throw new ReaderError(400,'缺少正文版本');
     const saved = this.annotations(id,documentHash);
@@ -156,7 +161,7 @@ export class ReaderStore {
       const targets = replies.filter(r=>r.questionId===data.id);
       const children = targets.flatMap(r=>[...this.descendants(r.childDocumentId),r.childDocumentId]);
       if (children.length && data.deleteReplyCount !== children.length) throw new ReaderError(409,'请确认关联回复数量');
-      for (const child of children) rmSync(this.folder(child),{recursive:true});
+      for (const child of children) this.removeIndexedDocument(child);
       atomicJson(join(folder,'question-replies.json'),replies.filter(r=>r.questionId!==data.id).map(({body,descendantCount,...ref})=>ref));
       snapshot.annotations = snapshot.annotations.filter(a => a.id !== data.id);
       snapshot.codeAnnotations = snapshot.codeAnnotations.filter(a => a.id !== data.id);
@@ -226,12 +231,61 @@ export class ReaderStore {
     if (changed) { saved.updatedAt = new Date().toISOString(); atomicJson(join(folder,'reading-progress.json'),saved); }
     return saved as Progress;
   }
-  private children(id: string) {
-    return readdirSync(this.root, {withFileTypes:true}).flatMap(entry => {
-      if (!entry.isDirectory() || !entry.name.startsWith('reply-')) return [];
-      const meta = this.json(join(this.root,entry.name),'document.json');
-      return meta?.parentDocumentId === id ? [{...meta,childDocumentId:entry.name}] : [];
-    });
+  private index?: {
+    documentsById: Map<string,any>;
+    childrenById: Map<string,Set<string>>;
+    documentsByFolder: Map<string|null,Set<string>>;
+  };
+  private indexing=false;
+  private withIndex<T>(operation:()=>T):T {
+    if (this.indexing) return operation();
+    this.indexing=true;
+    try { return operation(); }
+    finally { this.index=undefined; this.indexing=false; }
+  }
+  protected scanArchive() {
+    return readdirSync(this.root,{withFileTypes:true});
+  }
+  private archiveIndex() {
+    if (!this.index) {
+      this.index={documentsById:new Map(),childrenById:new Map(),documentsByFolder:new Map()};
+      if (existsSync(this.root)) for (const entry of this.scanArchive()) {
+        if (!entry.isDirectory() || entry.name.startsWith('.stage-') || !/^[a-zA-Z0-9_.-]+$/.test(entry.name)) continue;
+        if (!existsSync(join(this.root,entry.name,'source.md'))) continue;
+        try { this.updateIndex(entry.name,this.json(join(this.root,entry.name),'document.json') ?? {}); }
+        catch(error) {
+          // An unreadable reply can conceal a subtree. Preserve the existing failure behavior.
+          if (entry.name.startsWith('reply-')) throw error;
+        }
+      }
+    }
+    return this.index;
+  }
+  private updateIndex(id:string,meta?:any) {
+    const index=this.index;
+    if (!index) return;
+    const group = (value:any,create:boolean) => {
+      const map:Map<string|null,Set<string>> = value.kind==='reply' ? index.childrenById : index.documentsByFolder;
+      const key = value.kind==='reply' ? value.parentDocumentId : value.folderId ?? null;
+      if (create && !map.has(key)) map.set(key,new Set());
+      return map.get(key);
+    };
+    const previous=index.documentsById.get(id);
+    if(previous) group(previous,false)?.delete(id);
+    if(meta) {
+      index.documentsById.set(id,meta);
+      group(meta,true)?.add(id);
+    } else index.documentsById.delete(id);
+  }
+  private removeIndexedDocument(id:string) {
+    rmSync(this.managedFolder(id),{recursive:true});
+    this.updateIndex(id);
+  }
+  private children(id:string) {
+    const index=this.archiveIndex();
+    return [...(index.childrenById.get(id) ?? [])].map(childDocumentId=>({
+      ...index.documentsById.get(childDocumentId),childDocumentId,
+    }));
   }
   private readReplies(id: string) {
     const folder = this.folder(id);
@@ -249,20 +303,35 @@ export class ReaderStore {
           rootId:this.json(folder,'document.json')?.rootId ?? id,parentDocumentId:id,
           parentQuestionId:reply.questionId,replyId:reply.id,sourceId:reply.sourceId});
         renameSync(stage,target);
+        if (this.index) this.updateIndex(child,this.json(target,'document.json'));
       }
       if (this.source(child).markdown !== reply.body) throw new ReaderError(409,'回复正文不一致');
     }
     const refs = this.children(id).map(child => ({id:child.replyId,questionId:child.parentQuestionId,
       title:child.title,childDocumentId:child.childDocumentId,sourceId:child.sourceId}));
-    refs.sort((a,b)=>stored.findIndex(r=>r.id===a.id)-stored.findIndex(r=>r.id===b.id));
-    if (stored.some(r=>!refs.some(ref=>ref.id===r.id))) throw new ReaderError(409,'关联回复尚未同步');
-    if (JSON.stringify(stored)!==JSON.stringify(refs)) atomicJson(join(folder,'question-replies.json'),refs);
-    return refs.map(ref=>({...ref,descendantCount:this.descendants(ref.childDocumentId).length,body:this.source(ref.childDocumentId).markdown}));
+    const byId=new Map(refs.map(ref=>[ref.id,ref]));
+    const storedIds=new Set(stored.map(reply=>reply.id));
+    if (stored.some(reply=>!byId.has(reply.id))) throw new ReaderError(409,'关联回复尚未同步');
+    const ordered=[...refs.filter(ref=>!storedIds.has(ref.id)),...stored.map(reply=>byId.get(reply.id)!)];
+    if (JSON.stringify(stored)!==JSON.stringify(ordered)) atomicJson(join(folder,'question-replies.json'),ordered);
+    return ordered.map(ref=>({...ref,descendantCount:this.descendants(ref.childDocumentId).length,body:this.source(ref.childDocumentId).markdown}));
   }
   private descendants(id:string):string[] {
-    return this.children(id).flatMap(child=>[...this.descendants(child.childDocumentId),child.childDocumentId]);
+    const {childrenById}=this.archiveIndex();
+    const seen=new Set([id]);
+    const stack=[...(childrenById.get(id) ?? [])];
+    const result:string[]=[];
+    while(stack.length) {
+      const child=stack.pop()!;
+      if(seen.has(child)) continue;
+      seen.add(child);
+      result.push(child);
+      for(const next of childrenById.get(child) ?? []) stack.push(next);
+    }
+    return result.reverse();
   }
-  saveReplies(id: string, data: any) {
+  saveReplies(id:string,data:any) { return this.withIndex(()=>this.saveRepliesIndexed(id,data)); }
+  private saveRepliesIndexed(id:string,data:any) {
     const {folder, documentHash} = this.source(id, data.documentHash);
     if (data.documentHash !== documentHash || !Array.isArray(data.replies) || !data.replies.length)
       throw new ReaderError(400, '缺少正文版本或待关联的回复');
@@ -278,27 +347,32 @@ export class ReaderStore {
       if (!item || !questions.has(item.questionId) || typeof item.body !== 'string' || !item.body.trim() || typeof item.title !== 'string')
         throw new ReaderError(400, '请关联到仍存在的疑问并提供回复正文');
     }
+    const byId=new Map(stored.map(reply=>[reply.id,reply]));
     for (const item of data.replies) {
       const body = normalizeMarkdown(item.body).trim();
       const key = sha(JSON.stringify([item.questionId, body]));
-      const existing = stored.find(reply => reply.id === key);
+      const existing = byId.get(key);
       if (existing) {
         if (data.sourceId && !existing.sourceId) existing.sourceId = data.sourceId;
         continue;
       }
-      stored.push({id:key, questionId:item.questionId, title:item.title, body, sourceId:data.sourceId});
+      const reply={id:key,questionId:item.questionId,title:item.title,body,sourceId:data.sourceId};
+      stored.push(reply);
+      byId.set(key,reply);
     }
     atomicJson(join(folder, 'question-replies.json'), stored);
     return {replies: this.readReplies(id)};
   }
 
-  document(id: string) {
+  document(id:string) { return this.withIndex(()=>this.documentIndexed(id)); }
+  private documentIndexed(id:string) {
     const {folder,markdown,documentHash} = this.source(id);
     const metadata = this.json(folder,'document.json');
     return { id,markdown,documentHash,title:this.documentTitle(metadata,markdown),
       ancestors:this.ancestors(id),annotations:this.annotations(id).snapshot,progress:this.progress(id),replies:this.readReplies(id) };
   }
-  private documentTitle(metadata: {title?: string} | null, markdown: string) {
+  private documentTitle(metadata: {title?: string; customTitle?: string} | null, markdown: string) {
+    if (metadata?.customTitle) return metadata.customTitle;
     const title = metadata?.title;
     if (title && title !== 'source.md' && title !== '剪贴板回答') return title;
     return /^#{1,6}\s+(.+)$/m.exec(markdown)?.[1]?.replace(/^\*\*|\*\*$/g,'') || '阅读回答';
@@ -316,39 +390,140 @@ export class ReaderStore {
     }
     return path;
   }
-  library() {
-    return {documents: this.list(), folders: this.json(this.root, '.library-folders.json') ?? []};
+  private folders() {
+    return (this.json(this.root,'.library-folders.json') ?? []).map((folder,index)=>({
+      parentId:null,order:index,createdAt:null,...folder,
+    })) as Array<{id:string;name:string;parentId:string|null;order:number;createdAt:string|null}>;
   }
-  createFolder(name: unknown) {
-    if (typeof name !== 'string' || !name.trim() || name.trim().length > 80)
-      throw new ReaderError(400, '文件夹名称须为 1 至 80 个字符');
-    if (this.root !== localArchive() && !existsSync(dirname(this.root))) throw new ReaderError(503, '归档文件夹不可用');
-    mkdirSync(this.root, {recursive: true});
-    const folders = this.json(this.root, '.library-folders.json') ?? [];
-    if (folders.some(folder => folder.name.toLowerCase() === name.trim().toLowerCase()))
-      throw new ReaderError(409, '文件夹已存在');
-    folders.push({id:randomUUID(), name:name.trim()});
-    atomicJson(join(this.root, '.library-folders.json'), folders);
+  private recoverLibrary() {
+    const journal = this.json(this.root,'.library-operation.json');
+    if (!journal) return;
+    for (const [id, patch] of journal.documents) {
+      const folder = this.managedFolder(id);
+      const meta={...this.json(folder,'document.json'),...patch};
+      atomicJson(join(folder,'document.json'),meta);
+      this.updateIndex(id,meta);
+    }
+    if (journal.folders) atomicJson(join(this.root,'.library-folders.json'),journal.folders);
+    unlinkSync(join(this.root,'.library-operation.json'));
+  }
+  private commitLibrary(documents:Array<[string,object]>, folders?:ReturnType<ReaderStore['folders']>) {
+    atomicJson(join(this.root,'.library-operation.json'),{documents,folders});
+    this.recoverLibrary();
     return this.library();
   }
-  manageDocument(id: string, action: any) {
+  library() {
+    this.recoverLibrary();
+    return {documents:this.list(),folders:this.folders()};
+  }
+  createFolder(name: unknown) {
+    return this.manageFolder({op:'create',name});
+  }
+  manageFolder(action:any) { return this.withIndex(()=>this.manageFolderIndexed(action)); }
+  private manageFolderIndexed(action:any) {
+    this.recoverLibrary();
+    if (this.root !== localArchive() && !existsSync(dirname(this.root))) throw new ReaderError(503,'归档文件夹不可用');
+    mkdirSync(this.root,{recursive:true});
+    const folders = this.folders();
+    const foldersById=new Map(folders.map(folder=>[folder.id,folder]));
+    const foldersByParent=new Map<string|null,typeof folders>();
+    for(const folder of folders) {
+      const siblings=foldersByParent.get(folder.parentId) ?? [];
+      if(!foldersByParent.has(folder.parentId)) foldersByParent.set(folder.parentId,siblings);
+      siblings.push(folder);
+    }
+    const current = foldersById.get(action.id);
+    if (action.op!=='create' && !current) throw new ReaderError(404,'文件夹不存在');
+    if (action.op==='delete' && current) {
+      const remaining = folders.filter(folder=>folder!==current);
+      let order = Math.max(-1,...remaining.filter(folder=>folder.parentId===current.parentId).map(folder=>folder.order))+1;
+      for (const child of (foldersByParent.get(current.id) ?? []).sort((a,b)=>a.order-b.order)) {
+        if (remaining.some(folder=>folder!==child && folder.parentId===current.parentId && folder.name.toLowerCase()===child.name.toLowerCase()))
+          throw new ReaderError(409,'上级已有同名文件夹');
+        child.parentId=current.parentId;
+        child.order=order++;
+      }
+      const documents = [...(this.archiveIndex().documentsByFolder.get(current.id) ?? [])].map(id=>{
+        this.managedFolder(id);
+        return [id,{folderId:current.parentId}] as [string,object];
+      });
+      return this.commitLibrary(documents,remaining);
+    }
+    if (!['create','move','rename'].includes(action.op)) throw new ReaderError(400,'阅读库操作无效');
+    const parentId = action.op==='rename' ? current!.parentId : action.parentId ?? null;
+    const visited = new Set([current?.id]);
+    for (let next=parentId;next!==null;) {
+      if (visited.has(next)) throw new ReaderError(400,'不能移动到自身或子文件夹');
+      visited.add(next);
+      const parent = foldersById.get(next);
+      if (!parent) throw new ReaderError(400,'文件夹不存在');
+      next=parent.parentId;
+    }
+    const name = action.op==='move' ? current!.name : typeof action.name==='string' ? action.name.trim() : '';
+    if (!name || name.length>80 || /[\r\n]/.test(name)) throw new ReaderError(400,'文件夹名称须为 1 至 80 个字符');
+    if (folders.some(folder=>folder!==current && folder.parentId===parentId && folder.name.toLowerCase()===name.toLowerCase()))
+      throw new ReaderError(409,'文件夹已存在');
+    const order = Math.max(-1,...(foldersByParent.get(parentId) ?? []).map(folder=>folder.order))+1;
+    if (current) Object.assign(current,{name,parentId,order:current.parentId===parentId ? current.order : order});
+    else folders.push({id:randomUUID(),name,parentId,order,createdAt:new Date().toISOString()});
+    atomicJson(join(this.root,'.library-folders.json'),folders);
+    return this.library();
+  }
+  private validTitle(value:unknown) {
+    if (typeof value !== 'string' || !value.trim() || value.trim().length>200 || /[\r\n]/.test(value))
+      throw new ReaderError(400,'文档标题须为 1 至 200 个字符且为单行');
+    return value.trim();
+  }
+  manageDocuments(action:any) { return this.withIndex(()=>this.manageDocumentsIndexed(action)); }
+  private manageDocumentsIndexed(action:any) {
+    this.recoverLibrary();
+    if (!Array.isArray(action.ids) || !action.ids.length) throw new ReaderError(400,'阅读库操作无效');
+    let patch:object;
+    if (action.op==='archive' && typeof action.archived==='boolean') patch={archived:action.archived};
+    else if (action.op==='move' && (action.folderId===null || this.folders().some(folder=>folder.id===action.folderId))) patch={folderId:action.folderId};
+    else throw new ReaderError(400,'阅读库操作无效');
+    const documents = [...new Set<string>(action.ids)].map(id=>{
+      if (typeof id!=='string' || this.json(this.managedFolder(id),'document.json')?.kind==='reply')
+        throw new ReaderError(400,'请选择根文档');
+      return [id,patch] as [string,object];
+    });
+    return this.commitLibrary(documents);
+  }
+  recordOpen(id:string) {
+    this.recoverLibrary();
+    const meta = this.json(this.folder(id),'document.json') ?? {};
+    const folder = this.managedFolder(meta.rootId ?? id);
+    atomicJson(join(folder,'document.json'),{...this.json(folder,'document.json'),lastOpenedAt:new Date().toISOString()});
+  }
+  private managedFolder(id:string) {
     const root = realpathSync(this.root);
     const folder = this.folder(id);
     if (folder !== join(root,id) || lstatSync(join(root,id)).isSymbolicLink() ||
         lstatSync(join(folder,'source.md')).isSymbolicLink())
       throw new ReaderError(403, '无法管理符号链接文档');
+    return folder;
+  }
+  manageDocument(id:string,action:any) { return this.withIndex(()=>this.manageDocumentIndexed(id,action)); }
+  private manageDocumentIndexed(id:string,action:any) {
+    this.recoverLibrary();
+    const folder = this.managedFolder(id);
     if (action?.op === 'delete') {
-      for (const child of this.descendants(id)) rmSync(this.folder(child),{recursive:true});
-      rmSync(folder, {recursive:true});
+      for (const child of this.descendants(id)) this.removeIndexedDocument(child);
+      this.removeIndexedDocument(id);
     } else {
       const meta = this.json(folder, 'document.json') ?? {};
-      if (action?.op === 'archive' && typeof action.archived === 'boolean') {
+      if (action?.op === 'rename') {
+        if (typeof action.title !== 'string' || !action.title.trim() || action.title.trim().length > 200 || /[\r\n]/.test(action.title))
+          throw new ReaderError(400, '文档标题须为 1 至 200 个字符且为单行');
+        meta.customTitle = action.title.trim();
+      } else if (action?.op === 'archive' && typeof action.archived === 'boolean') {
         meta.archived = action.archived;
       } else if (action?.op === 'move' && (action.folderId === null ||
           (this.json(this.root,'.library-folders.json') ?? []).some(folder => folder.id === action.folderId))) {
         meta.folderId = action.folderId;
       } else throw new ReaderError(400, '阅读库操作无效');
       atomicJson(join(folder,'document.json'), meta);
+      this.updateIndex(id,meta);
     }
     return this.library();
   }
@@ -375,17 +550,19 @@ export class ReaderStore {
       return 0;
     }
   }
-  list() {
-    if (!existsSync(this.root)) return [];
-    return readdirSync(this.root).filter(id => /^[a-zA-Z0-9_.-]+$/.test(id) && existsSync(join(this.root,id,'source.md')))
-      .sort().reverse().map(id => { try { const {folder,markdown,documentHash} = this.source(id); const meta = this.json(folder,'document.json');
-        if (meta?.kind==='reply' || id.startsWith('.stage-')) return null;
+  list() { return this.withIndex(()=>this.listIndexed()); }
+  private listIndexed() {
+    const index=this.archiveIndex();
+    return [...index.documentsByFolder.values()].flatMap(ids=>[...ids]).sort().reverse().map(id=>{
+      try {
+        const {folder,markdown,documentHash}=this.source(id);
+        const meta=index.documentsById.get(id);
         const descendants = this.descendants(id);
         const questionCount = [id,...descendants].reduce((count,key)=>{
           const snapshot=this.json(this.folder(key),'annotations.json')?.snapshot;
           return count+[...(snapshot?.annotations ?? []),...(snapshot?.codeAnnotations ?? [])].filter(a=>a.text || a.comment).length;
         },0);
-        return {id,questionCount,replyCount:descendants.length,readPercent:this.libraryReadPercent(folder,documentHash),archived:meta?.archived === true,folderId:meta?.folderId ?? null,title:meta?.title && meta.title !== 'source.md' && meta.title !== '剪贴板回答' ? meta.title : /^#{1,6}\s+(.+)$/m.exec(markdown)?.[1]?.replace(/\*\*/g,'') || '阅读回答'}; } catch {return null;} }).filter(Boolean);
+        return {id,createdAt:meta?.createdAt,lastOpenedAt:meta?.lastOpenedAt,questionCount,replyCount:descendants.length,readPercent:this.libraryReadPercent(folder,documentHash),archived:meta?.archived === true,folderId:meta?.folderId ?? null,title:this.documentTitle(meta,markdown)}; } catch {return null;} }).filter(Boolean);
   }
   asset(id: string, requested: string) {
     const folder = this.folder(id), metadata = this.json(folder,'document.json');

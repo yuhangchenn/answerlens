@@ -22,10 +22,11 @@ export function createReaderServer(options:{store:ReaderStore;html:string;port?:
       const url=new URL(req.url),host=req.headers.get('host');
       if (![ `127.0.0.1:${server.port}`, `localhost:${server.port}` ].includes(host || '')) return json({error:'不支持的主机'},403);
       if (url.pathname==='/api/reader/health') return json({service:'answerlens',version});
-      if ((url.pathname==='/' || /^\/reader\/[\w.-]+$/.test(url.pathname)) && req.method==='GET')
+      if ((url.pathname==='/' || /^\/reader\/[\w.-]+$/.test(url.pathname)) && req.method==='GET') {
         return new Response(options.html.replaceAll('__ANSWERLENS_TOKEN__',key),{headers:{'Content-Type':'text/html; charset=utf-8',
           'Cache-Control':'no-store','Set-Cookie':`AnswerLensSession=${key}; HttpOnly; SameSite=Strict; Path=/`,
           'Content-Security-Policy':"frame-ancestors 'none'; object-src 'none'; base-uri 'self'"}});
+      }
       const origin=req.headers.get('origin');
       if (origin && origin!==url.origin) return json({error:'仅接受同源请求'},403);
       const assetRequest=/^\/api\/reader\/documents\/[^/]+\/asset$/.test(url.pathname);
@@ -36,16 +37,18 @@ export function createReaderServer(options:{store:ReaderStore;html:string;port?:
       lastUse=Date.now();
       try {
         if (url.pathname==='/api/reader/documents' && req.method==='GET') return json(store.library());
-        if (url.pathname==='/api/reader/library/folders' && req.method==='POST') return json(store.createFolder((await req.json())?.name));
+        if (url.pathname==='/api/reader/library/folders' && req.method==='POST') return json(store.manageFolder({op:'create',...await req.json()}));
+        if (url.pathname==='/api/reader/library/documents' && req.method==='POST') return json(store.manageDocuments(await req.json()));
         if (url.pathname==='/api/reader/register' && req.method==='POST') {
           const body=await req.json();
           if (!body || typeof body.input!=='string' || !['text','file'].includes(body.kind)) throw new ReaderError(400,'导入数据无效');
-          return json({id:store.register(body.input,body.kind==='text')});
+          return json({id:store.register(body.input,body.kind==='text',body)});
         }
-        const match=/^\/api\/reader\/documents\/([^/]+)(?:\/(annotations|progress|asset|replies|library))?$/.exec(url.pathname);
+        const match=/^\/api\/reader\/documents\/([^/]+)(?:\/(annotations|progress|asset|replies|library|opened))?$/.exec(url.pathname);
         if (match) {
           const id=decodeURIComponent(match[1]),kind=match[2];
           if (!kind && req.method==='GET') return json(store.document(id));
+          if (kind==='opened' && req.method==='POST') {store.recordOpen(id);return json({ok:true});}
           if (kind==='library' && req.method==='POST') return json(store.manageDocument(id,await req.json()));
           if (kind==='replies' && req.method==='POST') return json(store.saveReplies(id,await req.json()));
           if (kind==='annotations' && req.method==='POST') return json(store.saveAnnotation(id,await req.json()));
@@ -62,7 +65,7 @@ export function createReaderServer(options:{store:ReaderStore;html:string;port?:
       }
     }});
   const idle=setInterval(()=>{
-    if (Date.now()-lastUse>(options.idleMs??120_000)) {server.stop();clearInterval(idle);}
+    if (Date.now()-lastUse>(options.idleMs??600_000)) {server.stop();clearInterval(idle);}
   },30_000);idle.unref();
   return {server,key,stop(){clearInterval(idle);server.stop(true);}};
 }

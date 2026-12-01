@@ -2,6 +2,17 @@ export type Language = 'zh-CN' | 'en';
 export type Translate = (text: string) => string;
 
 const english: Record<string,string> = {
+  "打开阅读库":"Open library", "全部文档":"All documents", "最近阅读":"Recently read",
+  "文件夹操作":"Folder actions", "新建子文件夹":"New subfolder", "顶层":"Top level",
+  "文件夹":"Folders", "文档":"documents", "子文件夹":"subfolders", "排序":"Sort",
+  "导入时间":"Import date", "已选文档":"selected", "导入 Markdown":"Import Markdown",
+  "保存到":"Save to", "删除文件夹":"Delete folder", "删除文件夹并将内容移到上一级？":"Delete this folder and move its contents up one level?",
+  "文件夹不存在":"Folder no longer exists", "上级已有同名文件夹":"A folder with that name already exists at the destination",
+  "不能移动到自身或子文件夹":"A folder cannot be moved into itself or its descendants",
+  "重命名": "Rename",
+  "文档标题": "Document title",
+  "保存": "Save",
+  "文档标题须为 1 至 200 个字符且为单行": "Enter a single-line title of 1 to 200 characters.",
   "阅读路径": "Reading path",
   "深入阅读":"Read and follow up", "同时删除关联回复":"Also delete linked replies", "已解决":"resolved", "标为已解决":"Mark resolved", "重新打开":"Reopen", "关联回复":"Linked replies",
   "阅读中": "Reading",
@@ -34,7 +45,7 @@ const english: Record<string,string> = {
   "设置": "Settings",
   "外观": "Appearance",
   "跟随系统": "Follow system",
-  "复制疑问时，提示词会要求 ChatGPT 使用此语言回复。界面语言单独设置。": "Copied prompts ask ChatGPT to reply in this language. Your interface language is set separately.",
+  "复制的提示词使用界面语言，ChatGPT 按这里选择的语言回答。": "Copied prompts use the interface language and ask ChatGPT to reply in the language selected here.",
   "回复语言": "Reply language",
   "语言": "Language",
   "主题色": "Accent color",
@@ -78,6 +89,8 @@ const english: Record<string,string> = {
   "我的疑问": "My questions",
   "＋ 整体疑问": "＋ General question",
   "导入回复": "Import replies",
+  "对本节添加疑问": "Add a question about this section",
+  "针对本节": "About this section",
   "针对选中文字": "About the selected text",
   "针对整段回答": "About the whole response",
   "输入阅读疑问": "Enter a reading question",
@@ -89,6 +102,21 @@ const english: Record<string,string> = {
   "清空": "Clear",
   "查看回复": "View reply",
   "打开完整回复": "Open full reply",
+  "关联回复尚未同步": "The linked reply has not synced yet.",
+  "回复文件格式无效": "Invalid reply file format.",
+  "回复正文不一致": "The reply text does not match.",
+  "图片不存在": "Image not found.",
+  "导入数据无效": "Invalid import data.",
+  "归档文件夹不可用": "The archive folder is unavailable.",
+  "批注内容无效": "Invalid annotation content.",
+  "批注操作无效": "Invalid annotation operation.",
+  "渲染内容已变化，请重新打开文档": "The rendered text changed. Reopen the document.",
+  "文档或 OneDrive 暂时不可用": "The document or OneDrive is temporarily unavailable.",
+  "读取或保存失败，请检查 OneDrive 状态": "Could not read or save. Check OneDrive status.",
+  "读取或保存失败": "Could not read or save.",
+  "请求格式无效": "Invalid request format.",
+  "无法打开父文档": "Could not open the parent document",
+  "关闭阅读窗": "Close reading pane",
   "收起回复": "Collapse reply",
   "纳入提问": "Include question",
   "编辑": "Edit",
@@ -127,7 +155,7 @@ const english: Record<string,string> = {
   "先添加并保存疑问，再复制到 ChatGPT。": "Add and save a question before copying it to ChatGPT.",
   "请选中下面的文本，按 ⌘C 复制。": "Select the text below and press ⌘C to copy.",
   "请核对配对。未指定疑问的段落会跳过。": "Review the matches. Replies without a linked question are skipped.",
-  "没有找到带关联标记或「问题 1」格式的二级标题。": "No level-two headings with a link marker or the “问题 1” format were found.",
+  "没有找到带关联标记或「问题 1」格式的二级标题。": "No level-two headings with a link marker or the “Question 1” or “问题 1” format were found.",
   "保存失败 · ": "Could not save · "
 };
 
@@ -135,7 +163,11 @@ export function translate(language: Language, text: string) {
   if (language !== 'en') return text;
   if (Object.prototype.hasOwnProperty.call(english, text)) return english[text];
   const prefix = Object.keys(english).find(key => key.endsWith(' · ') && text.startsWith(key));
-  if (prefix) return english[prefix] + text.slice(prefix.length).replace(/；点击重试$/, ' (click to retry)');
+  if (prefix) {
+    const reason = text.slice(prefix.length);
+    const retry = reason.endsWith('；点击重试');
+    return english[prefix] + translate(language, reason.replace(/；点击重试$/, '')) + (retry ? ' (click to retry)' : '');
+  }
   const copied = /^已复制 (\d+) 条疑问，切回原 ChatGPT 会话粘贴即可。$/.exec(text);
   return copied ? `Copied ${copied[1]} question(s). Paste them into the original ChatGPT chat.` : text;
 }
