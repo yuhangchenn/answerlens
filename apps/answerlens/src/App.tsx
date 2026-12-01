@@ -64,7 +64,25 @@ function QuestionQuote({markdown}: {markdown: string}) {
   </blockquote> : null;
 }
 
-type SavedReply = {id: string; questionId: string; title?: string; body: string; sourceId?: string};
+type SavedReply = {childDocumentId?:string; id: string; questionId: string; title?: string; body: string; sourceId?: string};
+
+const accentPalettes = [
+  {id:'desert-gold',label:'沙漠金',dark:'#c8b185',light:'#806037'},
+  {id:'mist-blue',label:'雾蓝',dark:'#91b4db',light:'#345d89'},
+  {id:'sage-green',label:'鼠尾草绿',dark:'#99b895',light:'#3e644b'},
+  {id:'dusk-purple',label:'暮紫',dark:'#b4a5cf',light:'#655185'},
+  {id:'rosewood',label:'玫瑰棕',dark:'#ca9fa8',light:'#854c5c'},
+];
+
+type ReadingColor = 'unread' | 'read';
+
+function tintReadingColor(text: string, accent: string) {
+  return '#' + [1, 3, 5].map(index => {
+    const base = Number.parseInt(text.slice(index, index + 2), 16);
+    const tint = Number.parseInt(accent.slice(index, index + 2), 16);
+    return Math.round(base * 0.75 + tint * 0.25).toString(16).padStart(2, '0');
+  }).join('');
+}
 
 export function App() {
   const [doc,setDoc]=useState<any>(null),[documents,setDocuments]=useState<LibraryDocument[]>([]),[error,setError]=useState('');
@@ -87,6 +105,19 @@ export function App() {
     document.documentElement.classList.toggle('light', theme === 'light');
     localStorage.setItem('answerlens-theme', themePreference);
   }, [theme, themePreference]);
+  const [accentId,setAccentId] = useState(() => localStorage.getItem('answerlens-accent'));
+  const accent = accentPalettes.find(palette=>palette.id===accentId) ?? accentPalettes[0];
+  useLayoutEffect(() => {
+    const style = document.documentElement.style;
+    localStorage.setItem('answerlens-accent', accent.id);
+    if (accent === accentPalettes[0]) return;
+    style.setProperty('--al-accent', accent[theme]);
+    style.setProperty('--al-selected', `color-mix(in srgb, var(--al-accent) ${theme==='dark'?14:10}%, transparent)`);
+    return () => {
+      style.removeProperty('--al-accent');
+      style.removeProperty('--al-selected');
+    };
+  }, [accent, theme]);
   const [language,setLanguage] = useState<Language>(() => localStorage.getItem('answerlens-language') === 'en' ? 'en' : 'zh-CN');
   const [replyLanguage,setReplyLanguage] = useState<Language>(() =>
     localStorage.getItem('answerlens-prompt-language') === 'en' ? 'en' : 'zh-CN');
@@ -122,7 +153,17 @@ export function App() {
   const [colors,setColors] = useState({unread:'#c8b185', read:'#d5d9e0'});
   const defaultUnread = theme === 'light' ? '#806037' : '#c8b185';
   const defaultRead = theme === 'light' ? '#29313d' : '#d5d9e0';
-  function updateColor(kind: 'unread' | 'read', value: string) {
+  const [followTheme, setFollowTheme] = useState(() => ({
+    unread: localStorage.getItem('answerlens-unread-follows-theme') === '1',
+    read: localStorage.getItem('answerlens-read-follows-theme') === '1',
+  }));
+  function updateFollowTheme(kind: ReadingColor, enabled: boolean) {
+    localStorage.setItem(`answerlens-${kind}-follows-theme`, enabled ? '1' : '0');
+    setFollowTheme(current=>({...current,[kind]:enabled}));
+  }
+  const effectiveUnread = followTheme.unread ? accent[theme] : colors.unread;
+  const effectiveRead = followTheme.read ? tintReadingColor(defaultRead, accent[theme]) : colors.read;
+  function updateColor(kind: ReadingColor, value: string) {
     localStorage.setItem(`answerlens-${kind}-color-${theme}`, value);
     setColors(current=>({...current,[kind]:value}));
   }
@@ -140,13 +181,13 @@ export function App() {
   }, [theme, defaultUnread, defaultRead]);
   useLayoutEffect(() => {
     const style = document.documentElement.style;
-    style.setProperty('--al-unread', colors.unread);
-    style.setProperty('--al-read', colors.read);
+    style.setProperty('--al-unread', effectiveUnread);
+    style.setProperty('--al-read', effectiveRead);
     return () => {
       style.removeProperty('--al-unread');
       style.removeProperty('--al-read');
     };
-  }, [colors]);
+  }, [effectiveUnread, effectiveRead]);
   const [importReplies, setImportReplies] = useState(false);
   const [hostDraft,setHostDraft]=useState<HostDraft|null>(null),[composer,setComposer]=useState<any>(null),[text,setText]=useState('');
   const [selectedNote,setSelectedNote]=useState<string|null>(null),[saving,setSaving]=useState(false),[saveMessage,setSaveMessage]=useState('');
@@ -354,10 +395,16 @@ export function App() {
     },5000);return()=>clearInterval(interval);
   },[failed]);
   async function mutate(operation:any,onSuccess?:()=>void) {
-    if(!doc || saving)return;setSaving(true);setSaveMessage('正在保存批注…');
+    if(!doc || saving)return;
+    if(operation.op==='delete'){
+      const count=(doc.replies ?? []).filter(r=>r.questionId===operation.id).reduce((n,r)=>n+1+(r.descendantCount ?? 0),0);
+      if(count && !window.confirm(t("同时删除关联回复")+" ("+count+")?"))return;
+      operation={...operation,deleteReplyCount:count};
+    }
+    setSaving(true);setSaveMessage('正在保存批注…');
     try {
       const result=await api(`/documents/${doc.id}/annotations`,{...operation,documentHash:doc.documentHash});
-      setDoc((old:any)=>({...old,annotations:result.snapshot}));setSaveMessage('批注已保存到 OneDrive');setFailed(null);onSuccess?.();
+      setDoc((old:any)=>({...old,annotations:result.snapshot,replies:operation.op==='delete'?old.replies?.filter(r=>r.questionId!==operation.id):old.replies}));setSaveMessage('批注已保存到 OneDrive');setFailed(null);onSuccess?.();
     }catch(e:any){setSaveMessage('未保存 · '+e.message);setFailed({operation,onSuccess});}
     finally{setSaving(false);}
   }
@@ -399,6 +446,7 @@ export function App() {
     closeDetailPicker();
     setCopyMessage('正在整理疑问…');setCopyText('');
     const result=formatQuestions({annotations:checkedNotes}, doc?.markdown, blocks, doc?.id, detail, replyLanguage);
+    if(result.count) result.text=[doc.title,...(doc.ancestors ?? []).map(a=>a.question).filter(Boolean),result.text].join("\n\n");
     if(!result.count){setCopyMessage('先添加并保存疑问，再复制到 ChatGPT。');return;}
     try {
       await navigator.clipboard.writeText(result.text);
@@ -441,7 +489,13 @@ export function App() {
         </a>
 
       </div>
-      {doc?.title && <span className="document-name" title={doc.title}>{doc.title}</span>}
+      {doc?.title && <nav className="document-name" aria-label={t("阅读路径")}>
+        {doc.ancestors?.map(a=><React.Fragment key={a.id}>
+          <a href={'/reader/'+encodeURIComponent(a.id)} title={a.title}>{a.title}</a>
+          <span className="breadcrumb-separator" aria-hidden="true">›</span>
+        </React.Fragment>)}
+        <span aria-current="page" title={doc.title}>{doc.title}</span>
+      </nav>}
       <div className="header-actions">
       <details className="settings" ref={settings}>
         <summary aria-label={t("设置")} title={t("设置")}><span aria-hidden="true">⚙︎</span></summary>
@@ -469,13 +523,32 @@ export function App() {
               <option value="dark">{t("深色")}</option>
             </select>
           </label>
+          <h2 id="accent-title">{t("主题色")}</h2>
+          <div className="accent-palettes" role="group" aria-labelledby="accent-title">
+            {accentPalettes.map(palette=><button type="button" key={palette.id}
+              aria-pressed={palette===accent} onClick={()=>setAccentId(palette.id)}>
+              <span aria-hidden="true" style={{backgroundColor:palette[theme]}}/>{t(palette.label)}
+            </button>)}
+          </div>
           <h2>{t("配色")}</h2>
           <div className="reading-palette">
-            <label>{t("未读色")} <input type="color" value={colors.unread}
-              onChange={event=>updateColor('unread',event.currentTarget.value)}/></label>
-            <label>{t("已读色")} <input type="color" value={colors.read}
-              onChange={event=>updateColor('read',event.currentTarget.value)}/></label>
-            <button type="button" onClick={resetColors}>{t("恢复默认")}</button>
+            {(['unread','read'] as const).map(kind=>{
+              const label = t(kind === 'unread' ? '未读色' : '已读色');
+              return <div key={kind} className="reading-color-option">
+                <label>{label} <input type="color" disabled={followTheme[kind]}
+                  value={kind === 'unread' ? effectiveUnread : effectiveRead}
+                  onChange={event=>updateColor(kind,event.currentTarget.value)}/></label>
+                <label className="reading-color-follow">
+                  <input type="checkbox" checked={followTheme[kind]}
+                    aria-label={label + ' · ' + t('跟随主题')}
+                    onChange={event=>updateFollowTheme(kind,event.currentTarget.checked)}/>
+                  {t('跟随主题')}
+                </label>
+              </div>;
+            })}
+            <button type="button" onClick={resetColors}>
+              {t(followTheme.unread || followTheme.read ? '重置自定义配色' : '恢复默认')}
+            </button>
           </div>
         </div>
       </details></div></header>
@@ -563,7 +636,7 @@ export function App() {
           <div className="legend"><span className="legend-read"><i/>{t("已读")}</span><span><i/>{t("未读")}</span></div>
           {reading.status && <div className="save-status" role="status">{t(reading.status)}</div>}
           {reading.status.includes('未保存')&&<button onClick={reading.retry}>{t("重试保存")}</button>}</div>
-          <div className="notes-title"><h2>{t("我的疑问")} <small>{notes.length}</small></h2><div className="header-actions"><button onClick={()=>startComment(true)}>{t("＋ 整体疑问")}</button>
+          <div className="notes-title"><h2>{t("我的疑问")} <small>{notes.filter(n=>(n as any).resolved).length}/{notes.length} {t("已解决")}</small></h2><div className="header-actions"><button onClick={()=>startComment(true)}>{t("＋ 整体疑问")}</button>
           <button disabled={!copyableQuestions.length} onClick={()=>setImportReplies(!importReplies)}>{t("导入回复")}</button></div></div>
           {importReplies && doc && <ReplyImport t={t} doc={doc} documents={documents} questions={copyableQuestions}
             onSaved={replies=>setDoc((old:any)=>({...old,replies}))} onClose={()=>setImportReplies(false)}/>}
@@ -602,6 +675,7 @@ export function App() {
               <input type="checkbox" aria-label={t("选择疑问") + ": " + note.text} checked={checkedQuestions.has(note.id)}
                 onChange={event=>chooseQuestions(event.target.checked ? [...checkedQuestions, note.id] : [...checkedQuestions].filter(id=>id!==note.id))}/>
             </label>}
+              <button disabled={saving} onClick={e=>{e.stopPropagation();mutate({op:"upsert",annotation:{...note,resolved:!(note as any).resolved}});}}>{t((note as any).resolved?"重新打开":"标为已解决")}</button>
               <button onClick={e=>{e.stopPropagation();setComposer(note);setText(note.text||'');}}>{t("编辑")}</button>
               <button disabled={saving} onClick={e=>{e.stopPropagation();mutate({op:'delete',id:note.id},()=>{viewer.current?.removeHighlight(note.id);chooseQuestions([...checkedQuestions].filter(id=>id!==note.id));});}}>{t("删除")}</button></div></article>)}
             {!notes.length&&!composer&&<p className="empty-notes">{t("选中不懂的文字，点“添加疑问”。批注和阅读进度会自动保存在 OneDrive。")}</p>}</div>
@@ -627,7 +701,10 @@ export function App() {
           {activeReply && <section key={activeReply.id} className="reply-reader" aria-labelledby="reply-reader-title">
             <header className="reply-reader-header">
               <h2 id="reply-reader-title">{activeReply.title || t("回复")}</h2>
-              <button ref={closeReplyControl} type="button" onClick={()=>setReplyView('')}>{t("收起回复")}</button>
+              <div className="reply-reader-header-actions">
+                {activeReply.childDocumentId && <a href={'/reader/'+activeReply.childDocumentId}>{t("深入阅读")}</a>}
+                <button ref={closeReplyControl} type="button" onClick={()=>setReplyView('')}>{t("收起回复")}</button>
+              </div>
             </header>
             <div className="reply-reader-scroll">
               <RenderedMarkdown className="linked-reply-body" markdown={activeReply.body}/>

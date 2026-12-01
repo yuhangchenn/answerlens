@@ -2,6 +2,8 @@ export type Language = 'zh-CN' | 'en';
 export type Translate = (text: string) => string;
 
 const english: Record<string,string> = {
+  "阅读路径": "Reading path",
+  "深入阅读":"Read and follow up", "同时删除关联回复":"Also delete linked replies", "已解决":"resolved", "标为已解决":"Mark resolved", "重新打开":"Reopen", "关联回复":"Linked replies",
   "阅读中": "Reading",
   "已归档": "Archived",
   "归档": "Archive",
@@ -35,8 +37,16 @@ const english: Record<string,string> = {
   "复制疑问时，提示词会要求 ChatGPT 使用此语言回复。界面语言单独设置。": "Copied prompts ask ChatGPT to reply in this language. Your interface language is set separately.",
   "回复语言": "Reply language",
   "语言": "Language",
+  "主题色": "Accent color",
+  "沙漠金": "Desert gold",
+  "雾蓝": "Mist blue",
+  "鼠尾草绿": "Sage green",
+  "暮紫": "Dusk purple",
+  "玫瑰棕": "Rosewood",
   "配色": "Colors",
   "未读色": "Unread color",
+  "跟随主题": "Follow theme",
+  "重置自定义配色": "Reset custom colors",
   "已读色": "Read color",
   "恢复默认": "Reset colors",
   "目录": "Contents",

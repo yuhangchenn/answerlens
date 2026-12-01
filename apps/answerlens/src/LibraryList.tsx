@@ -2,7 +2,7 @@ import {useState} from 'react';
 import {api} from './api';
 import type {Translate} from './i18n';
 
-export type LibraryDocument = {id: string; title: string; archived?: boolean; folderId?: string | null; readPercent?: number};
+export type LibraryDocument = {id: string; title: string; archived?: boolean; folderId?: string | null; replyCount?:number; questionCount?:number; readPercent?: number};
 export type LibraryFolder = {id: string; name: string};
 export type LibraryData = {documents: LibraryDocument[]; folders: LibraryFolder[]};
 
@@ -65,7 +65,7 @@ export function LibraryList({t, documents, folders, currentId, currentReadPercen
         <div className="library-row">
           <a className={item.id===currentId?'left-panel-item active':'left-panel-item'}
             href={'/reader/'+encodeURIComponent(item.id)} title={`${t('已读')} ${displayPercent}%`}
-            style={{color:`color-mix(in srgb, var(--al-read) ${percent}%, var(--al-unread))`}} aria-current={item.id===currentId?'page':undefined}>{title}</a>
+            style={{color:`color-mix(in srgb, var(--al-read) ${percent}%, var(--al-unread))`}} aria-current={item.id===currentId?'page':undefined}>{title}<small style={{display:"block"}}>{t("我的疑问")} {item.questionCount ?? 0} · {t("关联回复")} {item.replyCount ?? 0}</small></a>
           <button type="button" aria-label={t('文档操作') + ': ' + title} aria-expanded={menu===item.id} disabled={busy}
             onClick={()=>{setMenu(menu===item.id?'':item.id);setMoving(false);setError('');}}>⋯</button>
         </div>
@@ -78,7 +78,7 @@ export function LibraryList({t, documents, folders, currentId, currentReadPercen
           <button type="button" disabled={busy}
             onClick={()=>void manage(item.id,{op:'archive',archived:!item.archived})}>{t(item.archived?'恢复到阅读库':'归档')}</button>
           <button type="button" disabled={busy} className="library-delete" onClick={()=>{
-            if (!window.confirm(title + '\n\n' + t('永久删除这篇文档及其疑问、回复和阅读进度？此操作无法撤销。'))) return;
+            if (!window.confirm(title + ' · '+t('关联回复')+' '+(item.replyCount ?? 0) + '\n\n' + t('永久删除这篇文档及其疑问、回复和阅读进度？此操作无法撤销。'))) return;
             void manage(item.id,{op:'delete'},()=>{if (item.id===currentId) location.assign('/');});
           }}>{t('永久删除')}</button>
         </div>}
