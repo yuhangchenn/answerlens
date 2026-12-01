@@ -152,6 +152,12 @@ export class ReaderStore {
       snapshot.codeAnnotations = snapshot.codeAnnotations.map(mark);
     } else if (data.op === 'delete') {
       if (typeof data.id !== 'string') throw new ReaderError(400,'批注标识无效');
+      const replies = this.readReplies(id);
+      const targets = replies.filter(r=>r.questionId===data.id);
+      const children = targets.flatMap(r=>[...this.descendants(r.childDocumentId),r.childDocumentId]);
+      if (children.length && data.deleteReplyCount !== children.length) throw new ReaderError(409,'请确认关联回复数量');
+      for (const child of children) rmSync(this.folder(child),{recursive:true});
+      atomicJson(join(folder,'question-replies.json'),replies.filter(r=>r.questionId!==data.id).map(({body,descendantCount,...ref})=>ref));
       snapshot.annotations = snapshot.annotations.filter(a => a.id !== data.id);
       snapshot.codeAnnotations = snapshot.codeAnnotations.filter(a => a.id !== data.id);
     } else if (data.op === 'upsert') {
@@ -220,6 +226,42 @@ export class ReaderStore {
     if (changed) { saved.updatedAt = new Date().toISOString(); atomicJson(join(folder,'reading-progress.json'),saved); }
     return saved as Progress;
   }
+  private children(id: string) {
+    return readdirSync(this.root, {withFileTypes:true}).flatMap(entry => {
+      if (!entry.isDirectory() || !entry.name.startsWith('reply-')) return [];
+      const meta = this.json(join(this.root,entry.name),'document.json');
+      return meta?.parentDocumentId === id ? [{...meta,childDocumentId:entry.name}] : [];
+    });
+  }
+  private readReplies(id: string) {
+    const folder = this.folder(id);
+    const stored = this.json(folder,'question-replies.json') ?? [];
+    if (!Array.isArray(stored)) throw new ReaderError(422,'回复文件格式无效');
+    for (const reply of stored) {
+      if (typeof reply.body !== 'string') continue;
+      const child = 'reply-' + sha(JSON.stringify([id,reply.id]));
+      const target = join(this.root,child);
+      if (!existsSync(target)) {
+        const stage = join(this.root,'.stage-'+randomUUID());
+        mkdirSync(stage,{mode:0o700});
+        writeFileSync(join(stage,'source.md'),reply.body,{mode:0o600});
+        atomicJson(join(stage,'document.json'),{version:1,kind:'reply',title:reply.title,
+          rootId:this.json(folder,'document.json')?.rootId ?? id,parentDocumentId:id,
+          parentQuestionId:reply.questionId,replyId:reply.id,sourceId:reply.sourceId});
+        renameSync(stage,target);
+      }
+      if (this.source(child).markdown !== reply.body) throw new ReaderError(409,'回复正文不一致');
+    }
+    const refs = this.children(id).map(child => ({id:child.replyId,questionId:child.parentQuestionId,
+      title:child.title,childDocumentId:child.childDocumentId,sourceId:child.sourceId}));
+    refs.sort((a,b)=>stored.findIndex(r=>r.id===a.id)-stored.findIndex(r=>r.id===b.id));
+    if (stored.some(r=>!refs.some(ref=>ref.id===r.id))) throw new ReaderError(409,'关联回复尚未同步');
+    if (JSON.stringify(stored)!==JSON.stringify(refs)) atomicJson(join(folder,'question-replies.json'),refs);
+    return refs.map(ref=>({...ref,descendantCount:this.descendants(ref.childDocumentId).length,body:this.source(ref.childDocumentId).markdown}));
+  }
+  private descendants(id:string):string[] {
+    return this.children(id).flatMap(child=>[...this.descendants(child.childDocumentId),child.childDocumentId]);
+  }
   saveReplies(id: string, data: any) {
     const {folder, documentHash} = this.source(id, data.documentHash);
     if (data.documentHash !== documentHash || !Array.isArray(data.replies) || !data.replies.length)
@@ -247,15 +289,32 @@ export class ReaderStore {
       stored.push({id:key, questionId:item.questionId, title:item.title, body, sourceId:data.sourceId});
     }
     atomicJson(join(folder, 'question-replies.json'), stored);
-    return {replies: stored};
+    return {replies: this.readReplies(id)};
   }
 
   document(id: string) {
     const {folder,markdown,documentHash} = this.source(id);
     const metadata = this.json(folder,'document.json');
-    const heading = /^#{1,6}\s+(.+)$/m.exec(markdown)?.[1]?.replace(/^\*\*|\*\*$/g,'');
-    return { id,markdown,documentHash,title:metadata?.title && metadata.title !== 'source.md' && metadata.title !== '剪贴板回答' ? metadata.title : heading || '阅读回答',
-      annotations:this.annotations(id).snapshot,progress:this.progress(id),replies:this.json(folder,'question-replies.json') ?? [] };
+    return { id,markdown,documentHash,title:this.documentTitle(metadata,markdown),
+      ancestors:this.ancestors(id),annotations:this.annotations(id).snapshot,progress:this.progress(id),replies:this.readReplies(id) };
+  }
+  private documentTitle(metadata: {title?: string} | null, markdown: string) {
+    const title = metadata?.title;
+    if (title && title !== 'source.md' && title !== '剪贴板回答') return title;
+    return /^#{1,6}\s+(.+)$/m.exec(markdown)?.[1]?.replace(/^\*\*|\*\*$/g,'') || '阅读回答';
+  }
+  private ancestors(id:string) {
+    const path = [], seen = new Set([id]);
+    let meta = this.json(this.folder(id),'document.json');
+    while (meta?.parentDocumentId && !seen.has(meta.parentDocumentId)) {
+      const parent = meta.parentDocumentId;
+      seen.add(parent);
+      const question = this.annotations(parent).snapshot.annotations.find(a=>a.id===meta.parentQuestionId)?.text;
+      const {folder, markdown} = this.source(parent);
+      meta = this.json(folder,'document.json');
+      path.unshift({id:parent,title:this.documentTitle(meta,markdown),question});
+    }
+    return path;
   }
   library() {
     return {documents: this.list(), folders: this.json(this.root, '.library-folders.json') ?? []};
@@ -279,6 +338,7 @@ export class ReaderStore {
         lstatSync(join(folder,'source.md')).isSymbolicLink())
       throw new ReaderError(403, '无法管理符号链接文档');
     if (action?.op === 'delete') {
+      for (const child of this.descendants(id)) rmSync(this.folder(child),{recursive:true});
       rmSync(folder, {recursive:true});
     } else {
       const meta = this.json(folder, 'document.json') ?? {};
@@ -319,7 +379,13 @@ export class ReaderStore {
     if (!existsSync(this.root)) return [];
     return readdirSync(this.root).filter(id => /^[a-zA-Z0-9_.-]+$/.test(id) && existsSync(join(this.root,id,'source.md')))
       .sort().reverse().map(id => { try { const {folder,markdown,documentHash} = this.source(id); const meta = this.json(folder,'document.json');
-        return {id,readPercent:this.libraryReadPercent(folder,documentHash),archived:meta?.archived === true,folderId:meta?.folderId ?? null,title:meta?.title && meta.title !== 'source.md' && meta.title !== '剪贴板回答' ? meta.title : /^#{1,6}\s+(.+)$/m.exec(markdown)?.[1]?.replace(/\*\*/g,'') || '阅读回答'}; } catch {return null;} }).filter(Boolean);
+        if (meta?.kind==='reply' || id.startsWith('.stage-')) return null;
+        const descendants = this.descendants(id);
+        const questionCount = [id,...descendants].reduce((count,key)=>{
+          const snapshot=this.json(this.folder(key),'annotations.json')?.snapshot;
+          return count+[...(snapshot?.annotations ?? []),...(snapshot?.codeAnnotations ?? [])].filter(a=>a.text || a.comment).length;
+        },0);
+        return {id,questionCount,replyCount:descendants.length,readPercent:this.libraryReadPercent(folder,documentHash),archived:meta?.archived === true,folderId:meta?.folderId ?? null,title:meta?.title && meta.title !== 'source.md' && meta.title !== '剪贴板回答' ? meta.title : /^#{1,6}\s+(.+)$/m.exec(markdown)?.[1]?.replace(/\*\*/g,'') || '阅读回答'}; } catch {return null;} }).filter(Boolean);
   }
   asset(id: string, requested: string) {
     const folder = this.folder(id), metadata = this.json(folder,'document.json');

@@ -55,7 +55,7 @@ const answerDetailLevels = [
       parts.push('我的疑问：\n'+question);notes.push(parts.join('\n\n'));
     }
     return {count:notes.length,text:notes.length ?
-      '以下是我阅读你上一条回答时的疑问。请结合引用的原文，按顺序回答。\n\n'
+      '以下是我阅读当前文档时的疑问。请结合引用的原文，按顺序回答。\n\n'
       + (replyLanguage === 'en' ? 'Please answer every question in English.' : '请用中文回答每道问题。') + '\n\n'
       + '回答详略：' + (answerDetailLevels[detail] ?? answerDetailLevels[2]).instruction + '\n\n'
       + (documentId ? '请直接输出 Markdown。每道回答使用二级标题，格式为「## [AL:原文ID:疑问ID] 简短题目」，逐字照抄对应疑问的完整 [AL:…] 标记，每个标记只出现一次。正文中的小标题使用三级或更深的标题，保留 Markdown 公式和代码块。不要把整篇回答放进代码块。\n\n' : '')+notes.join('\n\n---\n\n') : ''};
