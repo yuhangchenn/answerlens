@@ -84,6 +84,6 @@ export function LibraryList({t, documents, folders, currentId, currentReadPercen
         </div>}
       </div>;
     })}
-    {!visible.length && <p>{t(documents.length ? '没有符合条件的文档' : '复制回答后按 Caps Lock + P，或在这里粘贴。')}</p>}
+    {!visible.length && <p>{t(documents.length ? '没有符合条件的文档' : '在这里粘贴 Markdown 回答。')}</p>}
   </>;
 }

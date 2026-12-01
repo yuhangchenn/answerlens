@@ -16,11 +16,11 @@ AnswerLens is a Mac reader for long AI-generated answers. In a chat thread, a fo
 
 ## Install on an Apple silicon Mac
 
-Download the [Apple silicon release](https://github.com/yuhangchenn/answerlens/releases/tag/v0.2.0), then extract it and run the included executable from Terminal.
+Download the [Apple silicon release](https://github.com/yuhangchenn/answerlens/releases/tag/v0.2.1), then extract it and run the included executable from Terminal.
 
 ```sh
-tar -xzf answerlens-v0.2.0-macos-arm64.tar.gz
-cd answerlens-v0.2.0-macos-arm64
+tar -xzf answerlens-v0.2.1-macos-arm64.tar.gz
+cd answerlens-v0.2.1-macos-arm64
 ./answerlens library
 ```
 
@@ -73,11 +73,11 @@ AnswerLens 是一个面向 Mac 的长篇 AI 回答阅读器。在聊天网页里
 
 ### 在 Apple 芯片 Mac 上安装
 
-下载 [Apple 芯片版](https://github.com/yuhangchenn/answerlens/releases/tag/v0.2.0)，在终端解压并启动。
+下载 [Apple 芯片版](https://github.com/yuhangchenn/answerlens/releases/tag/v0.2.1)，在终端解压并启动。
 
 ```sh
-tar -xzf answerlens-v0.2.0-macos-arm64.tar.gz
-cd answerlens-v0.2.0-macos-arm64
+tar -xzf answerlens-v0.2.1-macos-arm64.tar.gz
+cd answerlens-v0.2.1-macos-arm64
 ./answerlens library
 ```
 

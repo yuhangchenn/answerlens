@@ -599,7 +599,7 @@ export function App() {
       {!currentId ? <main className="welcome"><div className="eyebrow">READ · UNDERSTAND · ASK</div><h1>{t("让回答成为你的理解。")}</h1>
         <p>{t("粘贴 ChatGPT 的 Markdown 回答，边读边标记，留下疑问后带回原来的对话。")}</p>
         <textarea aria-label={t("粘贴 Markdown 回答")} placeholder={t("在这里粘贴回答…")} value={paste} onChange={e=>setPaste(e.target.value)}/>
-        <button className="primary" onClick={importPaste} disabled={!paste.trim()}>{t("开始阅读")}</button><p className="hint">{t("也可以使用 Caps Lock + P，或右键打开 Markdown 文件。")}</p>
+        <button className="primary" onClick={importPaste} disabled={!paste.trim()}>{t("开始阅读")}</button>
       </main> : <>
         <main className="answer-document" ref={container}
           onContextMenuCapture={event=>{
