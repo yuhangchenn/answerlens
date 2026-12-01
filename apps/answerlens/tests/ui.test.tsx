@@ -1,0 +1,347 @@
+import {afterEach,expect,test} from 'bun:test';
+import React,{act} from 'react';
+import {createRoot,type Root} from 'react-dom/client';
+import {updateRanges} from '../server/store';
+
+const hasDom=typeof document!=='undefined';let root:Root|null=null,host:HTMLElement|null=null;
+const originalFetch=globalThis.fetch;
+afterEach(async()=>{if(root){await act(async()=>root!.unmount());root=null;}host?.remove();host=null;globalThis.fetch=originalFetch;});
+
+test.skipIf(!hasDom)('native AnswerLens renders KaTeX and restored notes, edits/deletes and copies without extensions',async()=>{
+  (window as any).happyDOM.setURL('http://localhost:61234/reader/sample');
+  document.head.innerHTML='<meta name="answerlens-token" content="test-key">';
+  const oldHighlight=(globalThis as any).Highlight,oldCSS=globalThis.CSS;
+  (globalThis as any).Highlight=class extends Set {priority=0};
+  Object.defineProperty(globalThis,'CSS',{configurable:true,value:{highlights:new Map(),supports:()=>true,escape:oldCSS.escape.bind(oldCSS)}});
+  const calls:any[]=[],copied:string[]=[];
+  const markdown='## 理解一条回答\n\n这是需要理解的段落，含 $j$。\n\n$$\n\\frac{M}{\\varepsilon} + \\boxed{\\pi = \\pi P}\n$$\n\n### 子章节\n\n子章节正文。\n\n## 下一节\n\n下一节正文。';
+  const state:any={id:'sample',title:'理解一条回答',markdown,documentHash:'a'.repeat(64),
+    annotations:{annotations:[{id:'note-1',type:'COMMENT',blockId:'block-1',quoteBlockIds:['block-1','block-2'],originalText:'需要理解',text:'原来保存的疑问',startOffset:2,endOffset:6,createdA:1}],codeAnnotations:[]},
+    replies:[{id:'reply-1',questionId:'note-1',title:'示例回复',body:'这是回复正文。'},
+      {id:'reply-2',questionId:'note-1',title:'第二条回复',body:'另一条回复正文。'}],
+    progress:{version:2,documentHash:'a'.repeat(64),blocks:{},legacyReadBlocks:[]}};
+  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(text:string)=>{copied.push(text);}}});
+  const library = {documents:[{id:'sample',title:state.title,archived:false},{id:'reply-source-doc',title:'回复归档',archived:false,readPercent:50}],folders:[]};
+  globalThis.fetch=(async(input:any,init:any)=>{
+    const url=new URL(String(input),location.href);calls.push({url:url.pathname,method:init?.method||'GET'});
+    let result:any={};
+    if(url.pathname==='/api/reader/documents')result=library;
+    else if(url.pathname.endsWith('/reply-source-doc/library')) {
+      const action=JSON.parse(init.body);
+      if(action.op==='archive') library.documents[1].archived=action.archived;
+      result=library;
+    }
+    else if(url.pathname.endsWith('/reply-source-doc')) result={markdown:'## [AL:sample:note-1] 归档回复\n\n归档正文'};
+    else if(url.pathname.endsWith('/progress')) {
+      const data=JSON.parse(init.body);
+      for(const meta of data.descriptors||[])state.progress.blocks[meta.blockId] ||= {...meta,readRanges:[]};
+      if(data.op==='mark')for(const change of data.changes) {
+        const block=state.progress.blocks[change.blockId];block.readRanges=updateRanges(block.readRanges,change.start,change.end,data.isRead);
+      }
+      result=state.progress;
+    } else if(url.pathname.endsWith('/annotations')) {
+      const data=JSON.parse(init.body);
+      if(data.op==='delete')state.annotations.annotations=state.annotations.annotations.filter((a:any)=>a.id!==data.id);
+      else if(data.op==='mark-copied')state.annotations.annotations=state.annotations.annotations.map((a:any)=>data.ids.includes(a.id)?{...a,copiedToChatGPT:true}:a);
+      else {const at=state.annotations.annotations.findIndex((a:any)=>a.id===data.annotation.id);if(at>=0)state.annotations.annotations[at]=data.annotation;else state.annotations.annotations.push(data.annotation);}
+      result={snapshot:JSON.parse(JSON.stringify(state.annotations))};
+    } else result=JSON.parse(JSON.stringify(state));
+    return new Response(JSON.stringify(result),{headers:{'Content-Type':'application/json'}});
+  }) as typeof fetch;
+  try {
+    const {App}=await import('../src/App');host=document.createElement('div');document.body.append(host);root=createRoot(host);
+    await act(async()=>{root!.render(<App/>);await new Promise(r=>setTimeout(r,250));});
+    await act(async()=>{await new Promise(r=>setTimeout(r,200));});
+    expect(host.textContent).toContain('AnswerLens');expect(host.querySelector('.katex')).not.toBeNull();
+    expect(host.querySelector('.note-card')?.textContent).toContain('原来保存的疑问');
+    expect(host.querySelectorAll('.note-context .note-quote .katex')).toHaveLength(2);
+    const replyButtons = () => [...host!.querySelectorAll<HTMLButtonElement>('button.linked-reply')];
+    const overview = () => host!.querySelector<HTMLElement>('.notes-overview')!;
+    const replyReader = () => host!.querySelector('.notes-panel > .reply-reader');
+    const list = host.querySelector<HTMLElement>('.notes-list')!;
+    list.scrollTop = 24;
+    const firstReply = replyButtons()[0];
+    const questionAnchor = host.querySelector<HTMLElement>(
+      '.answer-document [data-bind-id="note-1"], .answer-document [data-highlight-id="note-1"]',
+    ) ?? host.querySelector<HTMLElement>('.answer-document [data-block-id="block-1"]')!;
+    const jumps: ScrollIntoViewOptions[] = [];
+    questionAnchor.scrollIntoView = options => {
+      if (options && typeof options !== 'boolean') jumps.push(options);
+    };
+    await act(async()=>{firstReply.click();});
+    expect(jumps).toHaveLength(1);
+    expect(jumps[0].block).toBe('center');
+    expect(overview().hidden).toBe(true);
+    expect(replyReader()?.querySelector('.linked-reply-body')?.textContent).toContain('这是回复正文。');
+    const bottomCollapse = replyReader()!.querySelector<HTMLButtonElement>('.linked-reply-actions button')!;
+    await act(async()=>{bottomCollapse.click();});
+    expect(replyReader()).toBeNull();
+    expect(overview().hidden).toBe(false);
+    expect(list.scrollTop).toBe(24);
+    expect(document.activeElement).toBe(firstReply);
+    const highlightedQuestion = host.querySelector<HTMLElement>(
+      '.answer-document [data-bind-id="note-1"], .answer-document [data-highlight-id="note-1"]',
+    )!;
+    expect(highlightedQuestion).not.toBeNull();
+    await act(async()=>{highlightedQuestion.click();});
+    expect(overview().hidden).toBe(true);
+    expect(replyReader()?.querySelector('.linked-reply-body')?.textContent).toContain('另一条回复正文。');
+    await act(async()=>{root!.unmount();root=createRoot(host!);root.render(<App/>);});
+    await act(async()=>{await new Promise(resolve=>setTimeout(resolve,200));});
+    expect(overview().hidden).toBe(true);
+    expect(replyReader()?.querySelector('.linked-reply-body')?.textContent).toContain('另一条回复正文。');
+    await act(async()=>{replyReader()!.querySelector<HTMLButtonElement>('.reply-reader-header button')!.click();});
+    expect(overview().hidden).toBe(false);
+    expect(host.querySelector('.note-context')?.textContent).toContain('原来保存的疑问');
+
+    expect([...host.querySelectorAll('button')].some(button=>/Send feedback|Approve|Agent/.test(button.textContent||''))).toBe(false);
+    expect(calls.every(call=>call.url.startsWith('/api/reader/'))).toBe(true);
+    const splitter = host.querySelector<HTMLElement>('.notes-resize')!;
+    splitter.parentElement!.getBoundingClientRect = () => new DOMRect(0,0,330,500);
+    await act(async()=>{
+      splitter.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true,cancelable:true}));
+    });
+    expect(host.querySelector<HTMLElement>('.workspace')!.style.getPropertyValue('--notes-width')).toBe('350px');
+    const contentsTitle = host.querySelector('.outline-title button');
+    await act(async()=>{host!.querySelector<HTMLButtonElement>('[aria-label="收起目录"]')!.click();});
+    expect(host.querySelector('.answer-outline')?.hasAttribute('inert')).toBe(true);
+    expect(host.querySelector('.outline-shell')?.getAttribute('data-expanded')).toBe('false');
+    const reopenOutline = host.querySelector<HTMLButtonElement>('.outline-title button')!;
+    expect(reopenOutline===contentsTitle).toBe(true);
+    expect(document.activeElement).toBe(reopenOutline);
+    await act(async()=>{reopenOutline.click();});
+    expect(document.activeElement).toBe(host.querySelector('[aria-label="收起目录"]'));
+    expect(host.querySelector('.answer-outline')?.hasAttribute('inert')).toBe(false);
+    expect(host.querySelector('.outline-title')?.textContent).toBe('目录');
+    const outlineSplitter = host.querySelector<HTMLElement>('.outline-resize')!;
+    outlineSplitter.parentElement!.getBoundingClientRect = () => new DOMRect(0,0,200,500);
+    await act(async()=>{
+      outlineSplitter.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));
+    });
+    expect(host.querySelector<HTMLElement>('.workspace')!.style.getPropertyValue('--outline-width')).toBe('220px');
+    const leftShell = host.querySelector('.outline-shell');
+    const switchLeftView = async () => {
+      await act(async()=>{leftShell!.querySelector<HTMLButtonElement>('.left-view-switch')!.click();});
+    };
+    expect(host.querySelector('.header-start button')).toBeNull();
+    await switchLeftView();
+    expect(host.querySelector('.outline-shell')).toBe(leftShell);
+    expect(leftShell?.querySelector('.outline-title')?.textContent).toContain('阅读库');
+    expect(leftShell?.querySelector('.reading-library .left-panel-item[aria-current="page"]')).not.toBeNull();
+    expect(leftShell?.querySelector('.reading-library .left-panel-item[aria-current="page"]')?.getAttribute('title')).toBe('已读 0%');
+    expect(leftShell?.querySelector('.reading-library a[href="/reader/reply-source-doc"]')?.getAttribute('title')).toBe('已读 50%');
+    const libraryButton = (label: string) => [...leftShell!.querySelectorAll('button')].find(button=>button.textContent===label)!;
+    const sourceMenu = () => leftShell!.querySelector<HTMLButtonElement>('[aria-label="文档操作: 回复归档"]')!;
+    const confirm = window.confirm;
+    const confirmations: string[] = [];
+    window.confirm = message => {confirmations.push(message ?? '');return false;};
+    try {
+      await act(async()=>{sourceMenu().click();});
+      await act(async()=>{libraryButton('永久删除').click();});
+      expect(calls.some(call=>call.url.endsWith('/reply-source-doc/library'))).toBe(false);
+      await act(async()=>{libraryButton('归档').click();});
+      expect(sourceMenu()).toBeNull();
+      await act(async()=>{libraryButton('已归档').click();});
+      await act(async()=>{sourceMenu().click();});
+      await act(async()=>{libraryButton('永久删除').click();});
+      expect(confirmations).toHaveLength(2);
+      expect(library.documents).toHaveLength(2);
+      await act(async()=>{libraryButton('恢复到阅读库').click();});
+      expect(sourceMenu()).toBeNull();
+    } finally { window.confirm = confirm; }
+
+    await act(async()=>{host!.querySelector<HTMLButtonElement>('[aria-label="收起阅读库"]')!.click();});
+    expect(leftShell?.getAttribute('data-expanded')).toBe('false');
+    await act(async()=>{leftShell!.querySelector<HTMLButtonElement>('[aria-label="展开阅读库"]')!.click();});
+    await switchLeftView();
+    expect(leftShell?.getAttribute('data-expanded')).toBe('true');
+    expect(leftShell?.querySelector('.answer-outline .left-panel-item')).not.toBeNull();
+
+    const outline = () => [...host!.querySelectorAll<HTMLButtonElement>('.answer-outline .left-panel-item[title]')];
+    expect(outline().map(button=>button.title)).toEqual(['已读 0%', '已读 0%', '已读 0%']);
+    const sectionActions = () => [...host!.querySelector('.heading-actions')!.querySelectorAll('button')].map(button=>button.className);
+    expect(sectionActions()).toEqual(['heading-read']);
+    const formula = host.querySelector('.answer-document .math-block')!;
+    expect(formula.querySelector('.frac-line')).not.toBeNull();
+    expect(formula.querySelector('.fbox')).not.toBeNull();
+    expect(formula.hasAttribute('data-answerlens-math-unread')).toBe(true);
+    const paragraph=host.querySelector('p[data-block-id="block-1"]')!,first=paragraph.firstChild!;
+    await act(async()=>{
+      const range=document.createRange();range.setStart(first,0);range.setEnd(first,1);
+      const selection=getSelection()!;selection.removeAllRanges();selection.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+      paragraph.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}));
+      await new Promise(r=>setTimeout(r,50));
+    });
+    const readButton=[...document.querySelectorAll('button')].find(b=>b.textContent==='标记已读')!;
+    expect(readButton).toBeDefined();
+    await act(async()=>{readButton.click();await new Promise(r=>setTimeout(r,150));});
+    expect(state.progress.blocks['block-1'].readRanges).toEqual([[0,1]]);
+    expect(sectionActions()).toEqual(['heading-read','heading-unread']);
+    expect(outline()[0].title).toMatch(/^已读 [1-9]\d?%$/);
+    expect(outline()[1].title).toBe('已读 0%');
+    const addQuestion=[...document.querySelectorAll('button')].find(b=>b.textContent==='添加疑问')!;
+    await act(async()=>{addQuestion.click();});
+    let question=host.querySelector('.composer textarea') as HTMLTextAreaElement;
+    await act(async()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(question,'这个词为什么这样用？');question.dispatchEvent(new Event('input',{bubbles:true}));});
+    const enter = (options: KeyboardEventInit = {}) => question.dispatchEvent(
+      new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,...options}));
+    await act(async()=>{
+      expect(enter({shiftKey:true})).toBe(true);
+      expect(enter({isComposing:true})).toBe(true);
+    });
+    expect(state.annotations.annotations).toHaveLength(1);
+    await act(async()=>{expect(enter()).toBe(false);});
+    expect(state.annotations.annotations).toHaveLength(2);
+    expect(host.textContent).toContain('这个词为什么这样用？');
+    const copy=[...host.querySelectorAll('button')].find(b=>b.textContent==='复制疑问给 ChatGPT')!;
+    const copyWithDetail = async (label = '标准') => {
+      await act(async()=>{copy.click();});
+      const options = [...host!.querySelectorAll<HTMLButtonElement>('.answer-detail-picker button')];
+      expect(copy.hidden).toBe(true);
+      expect(document.activeElement).toBe(options[2]);
+      expect(options.map(button=>button.textContent)).toEqual(['极简','简要','标准','详细','深入']);
+      await act(async()=>{options.find(button=>button.textContent===label)!.click();});
+      expect(copy.hidden).toBe(false);
+      expect(host!.querySelector('.answer-detail-picker')).toBeNull();
+    };
+    expect(copy.disabled).toBe(true);
+    const checkboxes = [...host.querySelectorAll<HTMLInputElement>('.notes-list input[type="checkbox"]')];
+    const firstCard = checkboxes[0].closest<HTMLElement>('.note-card')!;
+    await act(async()=>{firstCard.click();});
+    expect(checkboxes[0].checked).toBe(true);
+    await act(async()=>{firstCard.click();});
+    expect(checkboxes[0].checked).toBe(true);
+    await act(async()=>{copy.click();});
+    await act(async()=>{document.activeElement?.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));});
+    expect(copy.hidden).toBe(false);
+    expect(document.activeElement).toBe(copy);
+    expect(copied).toHaveLength(0);
+    await copyWithDetail('极简');
+    expect(copied[0]).toContain('每问用一两句话');
+    expect(copied[0]).toContain('请用中文回答每道问题。');
+    expect(copied[0]).toContain('[AL:sample:note-1]');
+    expect(copied[0]).toContain('$j$');
+    expect(copied[0]).toContain('\\frac{M}{\\varepsilon}');
+    expect(copied).toHaveLength(1);expect(copied[0]).toContain('原来保存的疑问');expect(copied[0]).not.toContain('这个词为什么这样用？');
+    expect(state.annotations.annotations[0].copiedToChatGPT).toBe(true);
+    expect(state.annotations.annotations[1].copiedToChatGPT).not.toBe(true);
+    const edit=[...host.querySelectorAll('button')].find(b=>b.textContent==='编辑')!;
+    await act(async()=>{edit.click();});
+    const textarea=host.querySelector('.composer textarea') as HTMLTextAreaElement;
+    expect(host.querySelectorAll('.composer .note-quote .katex')).toHaveLength(2);
+    await act(async()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(textarea,'改过的阅读疑问');textarea.dispatchEvent(new Event('input',{bubbles:true}));});
+    const save=[...host.querySelectorAll('button')].find(b=>b.textContent==='保存疑问')!;
+    await act(async()=>{save.click();await new Promise(r=>setTimeout(r,0));});
+    expect(host.querySelector('.note-card')?.textContent).toContain('改过的阅读疑问');
+    const replyLanguage = () => host!.querySelector<HTMLSelectElement>('.settings-reply-language select')!;
+    await act(async()=>{
+      replyLanguage().value = 'en';
+      replyLanguage().dispatchEvent(new Event('change',{bubbles:true}));
+    });
+    expect(document.documentElement.lang).toBe('zh-CN');
+    await copyWithDetail('深入');
+    expect(copied.at(-1)).toContain('Please answer every question in English.');
+    expect(copied.at(-1)).toContain('每问给出完整推导');
+    expect(copied.at(-1)).toContain('改过的阅读疑问');
+    const selectAll=[...host.querySelectorAll('button')].find(b=>b.textContent==='全选')!;
+    await act(async()=>{selectAll.click();});
+    await copyWithDetail();
+    expect(copied.at(-1)).toContain('这个词为什么这样用？');
+    const clear=[...host.querySelectorAll('button')].find(b=>b.textContent==='清空')!;
+    await act(async()=>{clear.click();});
+    expect(copy.disabled).toBe(true);
+    await act(async()=>{checkboxes[0].click();});
+    navigator.clipboard.writeText=async()=>{throw new Error('denied');};
+    await copyWithDetail();
+    expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="手动复制疑问"]')?.value).toContain('改过的阅读疑问');
+    await act(async()=>{[...host!.querySelectorAll('button')].find(button=>button.textContent==='导入回复')!.click();});
+    const importer = host.querySelector('.reply-import')!;
+    const replyMarkdown = importer.querySelector('textarea')!;
+    await act(async()=>{
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(replyMarkdown,
+        '## **[AL:sample:note-1] 粘贴回复**\n\n粘贴正文');
+      replyMarkdown.dispatchEvent(new Event('input',{bubbles:true}));
+    });
+    expect(importer.querySelector('.reply-preview select')?.getAttribute('aria-label')).toBe('关联疑问 1');
+    expect(importer.querySelector<HTMLSelectElement>('.reply-preview select')?.value).toBe('note-1');
+    const source = importer.querySelector<HTMLSelectElement>('#reply-source')!;
+    await act(async()=>{
+      source.value = 'reply-source-doc';
+      source.dispatchEvent(new Event('change',{bubbles:true}));
+    });
+    expect(importer.querySelector('.reply-preview summary')?.textContent).toBe('归档回复');
+    expect(importer.querySelector<HTMLSelectElement>('.reply-preview select')?.value).toBe('note-1');
+    expect(calls.some(call=>call.url.endsWith('/replies') && call.method==='POST')).toBe(false);
+    await act(async()=>{[...importer.querySelectorAll('button')].find(button=>button.textContent==='取消')!.click();});
+    const remove=[...host.querySelectorAll('button')].find(b=>b.textContent==='删除')!;
+    await act(async()=>{remove.click();await new Promise(r=>setTimeout(r,0));});
+    expect(host.querySelectorAll('.note-card')).toHaveLength(1);expect(state.annotations.annotations).toHaveLength(1);expect(copy.disabled).toBe(true);
+    await act(async()=>{host!.querySelector<HTMLButtonElement>('.heading-read')!.click();});
+    expect(formula.hasAttribute('data-answerlens-math-unread')).toBe(false);
+    expect(sectionActions()).toEqual(['heading-unread']);
+    await act(async()=>{host!.querySelector<HTMLButtonElement>('.heading-unread')!.click();});
+    expect(sectionActions()).toEqual(['heading-read']);
+    expect(formula.hasAttribute('data-answerlens-math-unread')).toBe(true);
+    expect(outline().map(button=>button.title)).toEqual(['已读 0%', '已读 0%', '已读 0%']);
+    await act(async()=>{host!.querySelector<HTMLButtonElement>('.heading-read')!.click();});
+    expect(outline().map(button=>button.title)).toEqual(['已读 100%', '已读 100%', '已读 0%']);
+    const clickButton = async (text: string) => {
+      await act(async()=>{[...host!.querySelectorAll('button')].find(button=>button.textContent===text)!.click();});
+    };
+    const input = (index = 0) => host!.querySelectorAll<HTMLInputElement>('input[type="color"]')[index];
+    host.querySelector<HTMLDetailsElement>('.settings')!.open = true;
+    const setLanguage = async (value: string) => {
+      const select = host!.querySelector<HTMLSelectElement>('.settings-language select')!;
+      await act(async()=>{
+        select.value = value;
+        select.dispatchEvent(new Event('change',{bubbles:true}));
+      });
+    };
+    await setLanguage('en');
+    expect(document.documentElement.lang).toBe('en');
+    expect(host.querySelector('.progress-card h2')?.textContent).toBe('Reading progress');
+    expect(host.querySelector('.settings summary')?.getAttribute('aria-label')).toBe('Settings');
+    await setLanguage('zh-CN');
+    const themeSelect = () => host!.querySelector<HTMLSelectElement>('.settings-theme select')!;
+    const setTheme = async (value: string) => {
+      await act(async()=>{
+        themeSelect().value = value;
+        themeSelect().dispatchEvent(new Event('change',{bubbles:true}));
+      });
+    };
+    expect([...themeSelect().options].map(option=>option.value)).toEqual(['system','light','dark']);
+    await setTheme('system');
+    expect(document.documentElement.classList.contains('light')).toBe(!matchMedia('(prefers-color-scheme: dark)').matches);
+    const originalTheme = 'dark';
+    await setTheme(originalTheme);
+    await act(async()=>{
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input(),'#7799bb');
+      input().dispatchEvent(new Event('input',{bubbles:true}));
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input(1),'#88aa77');
+      input(1).dispatchEvent(new Event('input',{bubbles:true}));
+    });
+    expect(document.documentElement.style.getPropertyValue('--al-unread')).toBe('#7799bb');
+    expect(document.documentElement.style.getPropertyValue('--al-read')).toBe('#88aa77');
+    await setTheme('light');
+    expect(input().value).toBe('#806037');
+    expect(input(1).value).toBe('#29313d');
+    await setTheme(originalTheme);
+    await setLanguage('en');
+    await act(async()=>{root!.unmount();root=createRoot(host!);root.render(<App/>);});
+    expect(host.querySelector<HTMLElement>('.workspace')!.style.getPropertyValue('--notes-width')).toBe('350px');
+    expect(host.querySelector<HTMLElement>('.workspace')!.style.getPropertyValue('--outline-width')).toBe('220px');
+    host.querySelector<HTMLDetailsElement>('.settings')!.open = true;
+    expect(input().value).toBe('#7799bb');
+    expect(input(1).value).toBe('#88aa77');
+    expect(document.documentElement.lang).toBe('en');
+    expect(themeSelect().value).toBe('dark');
+    expect(replyLanguage().value).toBe('en');
+    await setLanguage('zh-CN');
+    await clickButton('恢复默认');
+    expect(input().value).toBe('#c8b185');
+    expect(input(1).value).toBe('#d5d9e0');
+    await act(async()=>{await new Promise(resolve=>setTimeout(resolve,200));});
+    expect(outline().map(button=>button.title)).toEqual(['已读 100%', '已读 100%', '已读 0%']);
+  } finally {(globalThis as any).Highlight=oldHighlight;Object.defineProperty(globalThis,'CSS',{configurable:true,value:oldCSS});}
+});

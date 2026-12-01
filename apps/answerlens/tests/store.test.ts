@@ -1,0 +1,160 @@
+import {afterEach,describe,expect,test} from 'bun:test';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync,symlinkSync,readdirSync} from 'node:fs';
+import {tmpdir} from 'node:os';import {join} from 'node:path';
+import {ReaderStore,sha,ReaderError,defaultArchive} from '../server/store';
+import {normalizeMarkdown} from '../server/normalize';
+import {createReaderServer} from '../server/http';
+
+const cleanups:Array<()=>void>=[];
+afterEach(()=>{for(const cleanup of cleanups.splice(0).reverse())cleanup();});
+function fixture() {
+  const folder=mkdtempSync(join(tmpdir(),'answerlens-test-'));cleanups.push(()=>rmSync(folder,{recursive:true,force:true}));
+  mkdirSync(join(folder,'OneDrive'));const root=join(folder,'OneDrive','AnswerLens'),state=join(folder,'state');
+  const store=new ReaderStore(root,state);const id=store.register('# 标题\n\n段落 **重点**\n\n\\[x_i^2\\]\n',true);
+  return {folder,root,state,store,id};
+}
+const descriptor=(blockId='block-1')=>({blockId,textHash:'a'.repeat(64),textLength:20});
+
+describe('AnswerLens native storage',()=>{
+  test('a clean install uses the local archive and a single existing OneDrive archive is reused',()=>{
+    const {folder} = fixture();
+    const local = join(folder,'Library','Application Support','AnswerLens','Archive');
+    const cloud = join(folder,'Library','CloudStorage');
+    const existing = join(cloud,'OneDrive-Work','AnswerLens');
+    expect(defaultArchive(folder)).toBe(local);
+    mkdirSync(existing,{recursive:true});
+    expect(defaultArchive(folder)).toBe(existing);
+    mkdirSync(join(cloud,'OneDrive-Personal','AnswerLens'),{recursive:true});
+    expect(defaultArchive(folder)).toBe(local);
+    rmSync(join(cloud,'OneDrive-Personal'),{recursive:true});
+    mkdirSync(local,{recursive:true});
+    expect(defaultArchive(folder)).toBe(local);
+  });
+  test('new import normalizes Markdown and reopens without duplicates, including legacy paths',()=>{
+    const {folder,root,store,id}=fixture();const source=join(root,id,'source.md');
+    expect(readFileSync(source,'utf8')).toContain('$$\nx_i^2\n$$');
+    expect(store.register(source)).toBe(id);
+    expect(store.register(join(folder,'OneDrive','Plannotator',id,'source.md'))).toBe(id);
+    expect(store.list()).toHaveLength(1);
+    const original=join(folder,'中文 $(whoami).md');writeFileSync(original,'\\(x_i\\)');
+    const second=store.register(original);expect(second).not.toBe(id);expect(readFileSync(original,'utf8')).toBe('\\(x_i\\)');
+  });
+  test('library classification and archive persist, and deletion removes only the managed copy',()=>{
+    const {folder,root,state,store,id} = fixture();
+    const original = join(folder, 'original.md');
+    writeFileSync(original, '# Original');
+    const managed = store.register(original);
+    const {folders:[category]} = store.createFolder('Course notes');
+    expect(store.library().documents.find(item=>item?.id===id)).toMatchObject({archived:false,folderId:null});
+    store.manageDocument(managed,{op:'move',folderId:category.id});
+    store.manageDocument(managed,{op:'archive',archived:true});
+    const reopened = new ReaderStore(root,state);
+    expect(reopened.library().documents.find(item=>item?.id===managed)).toMatchObject({archived:true,folderId:category.id});
+    expect(reopened.document(managed).markdown).toBe('# Original');
+    reopened.manageDocument(managed,{op:'archive',archived:false});
+    symlinkSync(join(root,managed),join(root,'alias'));
+    expect(()=>reopened.manageDocument('alias',{op:'delete'})).toThrow(ReaderError);
+    rmSync(join(root,'alias'));
+    expect(reopened.library().documents.find(item=>item?.id===managed)).toMatchObject({archived:false,folderId:category.id});
+    reopened.manageDocument(managed,{op:'delete'});
+    expect(existsSync(join(root,managed))).toBe(false);
+    expect(readFileSync(original,'utf8')).toBe('# Original');
+    expect(reopened.document(id).markdown).toContain('段落');
+    reopened.manageDocument(id,{op:'archive',archived:true});
+    reopened.manageDocument(id,{op:'delete'});
+    expect(reopened.library().documents).toHaveLength(0);
+  });
+  test('library progress counts unread blocks and ignores progress for an older source',()=>{
+    const {store,root,id} = fixture();
+    const documentHash = store.document(id).documentHash;
+    const first = descriptor('block-0');
+    const second = {...descriptor('block-1'),textLength:60};
+    store.progress(id,{op:'load',documentHash,descriptors:[first,second]});
+    store.progress(id,{op:'mark',documentHash,isRead:true,changes:[{...first,start:0,end:20}]});
+    expect(store.list()[0]?.readPercent).toBe(25);
+    writeFileSync(join(root,id,'source.md'),'# Updated source');
+    expect(store.list()[0]?.readPercent).toBe(0);
+  });
+  test('normalizer retains code, repairs escaped math, and is idempotent',()=>{
+    const value='## **标题**\n\n\\\\[ \\sum\\_{i} x_i \\\\]\n\n`\\(literal\\)`\n```tex\n\\[literal\\]\n```\n';
+    const normalized=normalizeMarkdown(value);
+    expect(normalized).toContain('## 标题\n');expect(normalized).toContain('$$\n\\sum_{i} x_i\n$$');
+    expect(normalized).toContain('`\\(literal\\)`');expect(normalized).toContain('```tex\n\\[literal\\]\n```');
+    expect(normalizeMarkdown(normalized)).toBe(normalized);
+  });
+  test('interval edits merge and split while preserving other windows and legacy records',()=>{
+    const {store,id,root}=fixture();const hash=store.document(id).documentHash;
+    writeFileSync(join(root,id,'reading-progress.json'),JSON.stringify({version:1,documentHash:hash,readBlocks:['block-2']}));
+    let progress=store.progress(id,{descriptors:[descriptor(),descriptor('block-2')]});
+    expect(progress.blocks['block-2'].readRanges).toEqual([[0,20]]);
+    const mark=(start:number,end:number,isRead=true,blockId='block-1')=>store.progress(id,{documentHash:hash,op:'mark',isRead,changes:[{...descriptor(blockId),start,end}]});
+    mark(2,6);mark(5,10);progress=mark(4,8,false);
+    expect(progress.blocks['block-1'].readRanges).toEqual([[2,4],[8,10]]);
+    expect(progress.blocks['block-2'].readRanges).toEqual([[0,20]]);
+    expect(()=>mark(-1,5)).toThrow();
+    expect(()=>store.progress(id,{documentHash:'b'.repeat(64)})).toThrow();
+  });
+  test('full annotation objects auto-restore, independent upserts merge, deletion persists',()=>{
+    const {store,id}=fixture(),hash=store.document(id).documentHash;
+    const a={id:'a',type:'COMMENT',text:'why?',originalText:'段落',startMeta:{parentTagName:'P',parentIndex:0,textOffset:0}};
+    store.saveAnnotation(id,{op:'upsert',documentHash:hash,annotation:a});
+    store.saveAnnotation(id,{op:'upsert',documentHash:hash,annotation:{...a,id:'b',text:'second'}});
+    expect(store.document(id).annotations.annotations).toEqual([a,{...a,id:'b',text:'second'}]);
+    store.saveAnnotation(id,{op:'delete',documentHash:hash,id:'a'});
+    expect(store.document(id).annotations.annotations.map((a:any)=>a.id)).toEqual(['b']);
+    store.saveAnnotation(id,{op:'delete',documentHash:hash,id:'b'});
+    expect(store.document(id).annotations.annotations).toEqual([]);
+  });
+  test('older feedback is recovered and changed source retains notes as global comments',()=>{
+    const {store,id,root,state}=fixture(),folder=join(root,id);
+    writeFileSync(join(folder,'feedback.json'),JSON.stringify({feedback:'I have 1 piece of feedback:\n\n## 1. (line 3) Feedback on: "段落"\n> 为什么\n'}));
+    let doc=store.document(id);expect(doc.annotations.annotations).toHaveLength(1);
+    writeFileSync(join(folder,'source.md'),'# 改过的正文\n\n新内容');doc=store.document(id);
+    expect(doc.annotations.annotations[0].type).toBe('GLOBAL_COMMENT');expect(doc.annotations.annotations[0].text).toBe('为什么');
+    expect(readdirSync(join(state,'backups')).length).toBeGreaterThan(0);
+  });
+  test('path escapes and symlinked state are refused without touching external data',()=>{
+    const {store,id,root,folder}=fixture();expect(()=>store.document('../secret')).toThrow();
+    const outside=join(folder,'outside.json');writeFileSync(outside,'external');
+    symlinkSync(outside,join(root,id,'annotations.json'));
+    expect(()=>store.document(id)).toThrow();expect(readFileSync(outside,'utf8')).toBe('external');
+  });
+  test('authenticated HTTP exposes only native reader endpoints and validates origins',async()=>{
+    const {store,id}=fixture();const app=createReaderServer({store,port:0,key:'test-local-key',html:'<title>AnswerLens</title><meta content="__ANSWERLENS_TOKEN__">',idleMs:Infinity});
+    cleanups.push(()=>app.stop());const base=`http://127.0.0.1:${app.server.port}`;
+    expect((await fetch(base+'/api/reader/health').then(r=>r.json())).service).toBe('answerlens');
+    expect((await fetch(base+`/api/reader/documents/${id}`)).status).toBe(403);
+    const headers={'X-AnswerLens-Key':'test-local-key'};
+    const doc=await fetch(base+`/api/reader/documents/${id}`,{headers}).then(r=>r.json());expect(doc.id).toBe(id);
+    expect((await fetch(base+'/api/reader/documents',{headers:{...headers,Origin:'https://example.com'}})).status).toBe(403);
+    expect((await fetch(base+'/api/plan',{headers})).status).toBe(404);
+    expect((await fetch(base+'/api/draft',{headers})).status).toBe(404);
+    const page=await fetch(base+'/reader/'+id);expect((await page.text())).toContain('test-local-key');
+    expect(page.headers.get('set-cookie')).toContain('SameSite=Strict');
+  });
+});
+
+test('structured replies follow stable IDs and deduplicate after archiving', async () => {
+  const {splitReplies, replyMarker} = await import('../src/replies.js');
+  const {store,id}=fixture();
+  const documentHash=store.document(id).documentHash;
+  for (const key of ['a','b']) store.saveAnnotation(id,{op:'upsert',documentHash,
+    annotation:{id:key,type:'COMMENT',text:key,originalText:''}});
+  const second = replyMarker(id,'b');
+  const first = replyMarker(id,'a');
+  const markdown = ['## '+second+' 第二问','### 推导','$$','x=1','$$','```md','## '+first+' 示例','```',
+    '## **'+first+' 第一问**','正文','## 问题 3：旧回复','手动配对'].join('\n');
+  const replies=splitReplies(markdown,id,['a','b']);
+  expect(replies.map(reply=>reply.questionId)).toEqual(['b','a','']);
+  expect(replies[0].body).toContain('## '+first+' 示例');
+  expect(replies[0].body).toContain('### 推导');
+  expect(replies[1].title).toBe('第一问');
+  expect(splitReplies(markdown,'other',['a','b']).every(reply=>!reply.questionId)).toBe(true);
+  expect(splitReplies(markdown+'\n## '+first+' 重复\n正文',id,['a','b']).filter(reply=>reply.questionId==='a')).toHaveLength(0);
+  const data={documentHash,replies:replies.slice(0,2)};
+  store.saveReplies(id,data);
+  store.saveReplies(id,data);
+  expect(store.document(id).replies).toHaveLength(2);
+  expect(()=>store.saveReplies(id,{...data,replies:[{...replies[0],questionId:'deleted'}]})).toThrow();
+  expect(store.document(id).replies).toHaveLength(2);
+});

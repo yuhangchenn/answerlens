@@ -1,0 +1,1 @@
+{"compilerOptions":{"target":"ESNext","module":"ESNext","moduleResolution":"Bundler","jsx":"react-jsx","lib":["ESNext","DOM","DOM.Iterable"],"types":["bun"],"allowJs":true,"checkJs":false,"skipLibCheck":true,"esModuleInterop":true,"noEmit":true,"strict":false},"include":["src","server"]}
