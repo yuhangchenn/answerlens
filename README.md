@@ -91,11 +91,11 @@ Once configured, the everyday workflow is simply: **Copy an AI answer → press 
 
 #### Manual installation
 
-The current prebuilt release targets Apple silicon Macs (arm64). Download the [latest release](https://github.com/yuhangchenn/answerlens/releases/latest). For v0.3.0, extract the downloaded archive in Terminal and launch the library:
+The current prebuilt release targets Apple silicon Macs (arm64). Download the [latest release](https://github.com/yuhangchenn/answerlens/releases/latest). For v0.3.1, extract the downloaded archive in Terminal and launch the library:
 
 ```sh
-tar -xzf answerlens-v0.3.0-macos-arm64.tar.gz
-cd answerlens-v0.3.0-macos-arm64
+tar -xzf answerlens-v0.3.1-macos-arm64.tar.gz
+cd answerlens-v0.3.1-macos-arm64
 ./answerlens library
 ```
 
@@ -256,11 +256,11 @@ https://github.com/yuhangchenn/answerlens
 
 #### 手动安装
 
-目前提供 Apple silicon（arm64）Mac 的预编译版本。前往 [Releases](https://github.com/yuhangchenn/answerlens/releases/latest) 下载。以 v0.3.0 为例，在终端中进入下载文件所在目录，解压并启动：
+目前提供 Apple silicon（arm64）Mac 的预编译版本。前往 [Releases](https://github.com/yuhangchenn/answerlens/releases/latest) 下载。以 v0.3.1 为例，在终端中进入下载文件所在目录，解压并启动：
 
 ```sh
-tar -xzf answerlens-v0.3.0-macos-arm64.tar.gz
-cd answerlens-v0.3.0-macos-arm64
+tar -xzf answerlens-v0.3.1-macos-arm64.tar.gz
+cd answerlens-v0.3.1-macos-arm64
 ./answerlens library
 ```
 
