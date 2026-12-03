@@ -1,3 +1,11 @@
+import {localReadingDefault,readingPreference} from './preferences';
+import {loadHeatSettings,saveHeatSettings,useReadingEstimate,type HeatSettings} from './useReadingEstimate';
+import {Tooltip} from '@plannotator/ui/components/Tooltip';
+import {indexBlock} from './reading.js';
+import {ReadingTip} from './ReadingTip';
+import {PreviewMarkdown,ReadingPane,type PreviewSource} from './ReadingPane';
+import {DiagramRepairs,type DiagramRepairEntry} from './DiagramRepairs';
+import {PanelActionIcon} from './PanelActionIcon';
 import {openPdf, pdfStorage, PdfPages, type OpenPdf, type PdfFile} from './PdfPane';
 import {LibraryWorkspace} from './LibraryWorkspace';
 import {LibraryList, type LibraryData, type LibraryDocument, type LibraryFolder} from './LibraryList';
@@ -9,15 +17,31 @@ import {parseMarkdownToBlocks} from '@plannotator/ui/utils/parser';
 import {configurePlannotatorUI} from '@plannotator/ui/configure';
 import '@plannotator/ui/utils/math-eager';
 import type {Annotation,HostDraft} from '@plannotator/ui/types';
-import {EquationReader} from './EquationReader';
+import {EquationReader,type EquationPreview} from './EquationReader';
 import {RelationshipGraph} from './RelationshipGraph';
 import {api} from './api';
-import {useReading} from './useReading';
+import {useReading, chapterStartParam, defaultReadingKeys, formatReadingKey, loadReadingKeys, readingKey, readingKeysStorage} from './useReading';
 import {ReplyImport} from './ReplyImport';
 import {RenderedMarkdown} from '@plannotator/ui/components/RenderedMarkdown';
-import {answerDetailLevels, formatQuestions, questionQuote} from './questions.js';
+import {defaultDetailInstruction, answerDetailLevels, formatQuestions, questionQuote} from './questions.js';
 
 const currentId=decodeURIComponent(/^\/reader\/([^/]+)$/.exec(location.pathname)?.[1] || '');
+const paneTransferParam='pane-transfer';
+type PaneTransfer =
+  | {kind:'notes'}
+  | {kind:'section';sourceId:string;headingId:string;top:number}
+  | {kind:'reply';sourceId:string;replyId:string;top:number}
+  | {kind:'pdf';sourceId:string;fileId:string}
+  | {kind:'equation';preview:EquationPreview};
+
+function incomingPaneTransfer(): PaneTransfer|null {
+  const token=new URLSearchParams(location.search).get(paneTransferParam);
+  if (!token) return null;
+  try {
+    const stored=JSON.parse(sessionStorage.getItem('answerlens-pane-transfer:'+token) ?? 'null');
+    return stored?.destination === currentId ? stored.pane : null;
+  } catch {return null;}
+}
 configurePlannotatorUI({clickAWord:false,webmcp:{enabled:false},skillReferenceExport:false,
   imageSrcResolver:(src:string)=>/^(https?:|data:|blob:)/i.test(src)?src:`/api/reader/documents/${currentId}/asset?path=${encodeURIComponent(src)}`});
 function normalizeNotes(snapshot:any):Annotation[] {
@@ -27,7 +51,7 @@ function normalizeNotes(snapshot:any):Annotation[] {
 function usePanelWidth(panel: string, min: number, viewportFraction: number) {
   const key = `answerlens-${panel}-width`;
   const [width,setWidth] = useState(() => {
-    const saved = Number(localStorage.getItem(key));
+    const saved = Number(readingPreference(key));
     return Number.isFinite(saved) && saved >= min ? saved : null;
   });
   useEffect(() => {
@@ -45,7 +69,8 @@ function PanelResize({panel,label,direction,resize}: {
     <div className={`${panel}-resize panel-resize`} role="separator" aria-orientation="vertical" aria-label={label}
       tabIndex={0}
       onPointerDown={event=>{
-        if (event.button !== 0 || !event.isPrimary) return;
+        if (event.button !== 0 || event.isPrimary === false) return;
+        event.preventDefault();
         dragStart.current = {x:event.clientX,width:event.currentTarget.parentElement!.getBoundingClientRect().width};
         event.currentTarget.setPointerCapture(event.pointerId);
       }}
@@ -68,10 +93,12 @@ function QuestionQuote({markdown}: {markdown: string}) {
   </blockquote> : null;
 }
 
-type SavedReply = {childDocumentId?:string; id: string; questionId: string; title?: string; body: string; sourceId?: string};
+type SavedReply = {documentHash?:string; diagrams?:DiagramRepairEntry[]; childDocumentId?:string; id: string; questionId: string; title?: string; body: string; sourceId?: string};
 
+const mintPalette = {id:'mint-green',label:'薄荷绿',dark:'#6ebe9b',light:'#806037'};
 const accentPalettes = [
   {id:'desert-gold',label:'沙漠金',dark:'#c8b185',light:'#806037'},
+  mintPalette,
   {id:'mist-blue',label:'雾蓝',dark:'#91b4db',light:'#345d89'},
   {id:'sage-green',label:'鼠尾草绿',dark:'#99b895',light:'#3e644b'},
   {id:'dusk-purple',label:'暮紫',dark:'#b4a5cf',light:'#655185'},
@@ -89,24 +116,22 @@ function tintReadingColor(text: string, accent: string) {
   }).join('');
 }
 
+function QuestionAction({label,icon,className='',...props}: React.ComponentPropsWithoutRef<'button'> & {
+  label:string; icon:React.ComponentProps<typeof PanelActionIcon>['action'];
+}) {
+  return <Tooltip content={label} wide>
+    <button {...props} type="button" className={`question-action ${className}`} aria-label={label}>
+      <PanelActionIcon action={icon}/>
+    </button>
+  </Tooltip>;
+}
+
 function ReadingActionIcon({isRead}: {isRead: boolean}) {
   return isRead ? '✓' :
     <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24"
       fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
       <path d="M21 3v7h-7M20.7 10a9 9 0 1 0 0 4"/>
     </svg>;
-}
-
-function PanelActionIcon({action}: {action: 'close' | 'collapse' | 'expand' | 'switch'}) {
-  const paths = {
-    close: 'M4 4l8 8m0-8-8 8',
-    collapse: 'M10 3L5 8l5 5',
-    expand: 'M6 3l5 5-5 5',
-    switch: 'M2 5h11l-2-2m3 8H3l2 2',
-  };
-  return <svg className={action === 'collapse' || action === 'expand' ? 'outline-direction-icon' : undefined}
-    aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-    strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d={paths[action]}/></svg>;
 }
 
 function usePaneScroll(ref: React.RefObject<HTMLDivElement | null>, key: string | null) {
@@ -196,9 +221,9 @@ export function App() {
   useFitDisplayMath(shell);
   const [doc,setDoc]=useState<any>(null),[documents,setDocuments]=useState<LibraryDocument[]>([]),[error,setError]=useState('');
   const [notesWidth,resizeNotes] = usePanelWidth('notes', 280, 0.5);
-  const [outlineWidth,resizeOutline] = usePanelWidth('outline', 150, 0.25);
+  const [outlineWidth,resizeOutline] = usePanelWidth('outline', 150, 0.4);
   const [themePreference,setThemePreference] = useState<'light' | 'dark' | 'system'>(() => {
-    const saved = localStorage.getItem('answerlens-theme');
+    const saved = readingPreference('answerlens-theme');
     return saved === 'light' || saved === 'dark' ? saved : 'system';
   });
   const [systemDark,setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches);
@@ -214,11 +239,12 @@ export function App() {
     document.documentElement.classList.toggle('light', theme === 'light');
     localStorage.setItem('answerlens-theme', themePreference);
   }, [theme, themePreference]);
-  const [accentId,setAccentId] = useState(() => localStorage.getItem('answerlens-accent'));
-  const accent = accentPalettes.find(palette=>palette.id===accentId) ?? accentPalettes[0];
+  const [accentId,setAccentId] = useState(() => readingPreference('answerlens-accent'));
+  const accent = accentPalettes.find(palette=>palette.id===accentId) ?? (theme === 'dark' ? mintPalette : accentPalettes[0]);
+  const mintDark = theme === 'dark' && accent === mintPalette;
   useLayoutEffect(() => {
     const style = document.documentElement.style;
-    localStorage.setItem('answerlens-accent', accent.id);
+    document.documentElement.classList.toggle('mint-dark', mintDark);
     if (accent === accentPalettes[0]) return;
     style.setProperty('--al-accent', accent[theme]);
     style.setProperty('--al-selected', `color-mix(in srgb, var(--al-accent) ${theme==='dark'?14:10}%, transparent)`);
@@ -226,10 +252,10 @@ export function App() {
       style.removeProperty('--al-accent');
       style.removeProperty('--al-selected');
     };
-  }, [accent, theme]);
-  const [language,setLanguage] = useState<Language>(() => localStorage.getItem('answerlens-language') === 'en' ? 'en' : 'zh-CN');
+  }, [accent, theme, mintDark]);
+  const [language,setLanguage] = useState<Language>(() => readingPreference('answerlens-language') === 'en' ? 'en' : 'zh-CN');
   const [replyLanguage,setReplyLanguage] = useState<Language>(() =>
-    localStorage.getItem('answerlens-prompt-language') === 'en' ? 'en' : 'zh-CN');
+    readingPreference('answerlens-prompt-language') === 'en' ? 'en' : 'zh-CN');
   const t: Translate = text => translate(language, text);
   function updateReplyLanguage(value: string) {
     const selected = value === 'en' ? 'en' : 'zh-CN';
@@ -260,11 +286,11 @@ export function App() {
     };
   }, []);
   const [colors,setColors] = useState({unread:'#c8b185', read:'#d5d9e0'});
-  const defaultUnread = theme === 'light' ? '#806037' : '#c8b185';
-  const defaultRead = theme === 'light' ? '#29313d' : '#d5d9e0';
+  const defaultUnread = mintDark ? '#d2d7e1' : theme === 'light' ? '#806037' : '#c8b185';
+  const defaultRead = mintDark ? mintPalette.dark : theme === 'light' ? '#29313d' : '#d5d9e0';
   const [followTheme, setFollowTheme] = useState(() => ({
-    unread: localStorage.getItem('answerlens-unread-follows-theme') === '1',
-    read: localStorage.getItem('answerlens-read-follows-theme') === '1',
+    unread: readingPreference('answerlens-unread-follows-theme') === '1',
+    read: readingPreference('answerlens-read-follows-theme') === '1',
   }));
   function updateFollowTheme(kind: ReadingColor, enabled: boolean) {
     localStorage.setItem(`answerlens-${kind}-follows-theme`, enabled ? '1' : '0');
@@ -283,7 +309,7 @@ export function App() {
   }
   useLayoutEffect(() => {
     const load = (kind: string, fallback: string) => {
-      const saved = localStorage.getItem(`answerlens-${kind}-color-${theme}`);
+      const saved = readingPreference(`answerlens-${kind}-color-${theme}`);
       return saved && /^#[0-9a-f]{6}$/i.test(saved) ? saved : fallback;
     };
     setColors({unread:load('unread',defaultUnread),read:load('read',defaultRead)});
@@ -299,13 +325,20 @@ export function App() {
   }, [effectiveUnread, effectiveRead]);
   const [importReplies, setImportReplies] = useState(false);
   const [hostDraft,setHostDraft]=useState<HostDraft|null>(null),[composer,setComposer]=useState<any>(null),[text,setText]=useState('');
+  const [expandedResolved,setExpandedResolved]=useState<Set<string>>(()=>new Set());
+  function showResolved(id:string, expanded:boolean){
+    setExpandedResolved(previous=>{const next=new Set(previous); if(expanded) next.add(id); else next.delete(id); return next;});
+  }
   const [selectedNote,setSelectedNote]=useState<string|null>(null),[saving,setSaving]=useState(false),[saveMessage,setSaveMessage]=useState('');
   const [copyMessage,setCopyMessage]=useState(''),[copyText,setCopyText]=useState(''),[library,setLibrary]=useState(!currentId);
   const [failed,setFailed]=useState<any>(null);
   const container=useRef<HTMLDivElement>(null),viewer=useRef<ViewerHandle>(null),docRef=useRef<any>(null),busyRef=useRef(false);
   const pointerStart=useRef<{x:number;y:number}|null>(null);
   docRef.current=doc;busyRef.current=saving;
+  const [contentsOpen,setContentsOpen]=useState(()=>readingPreference('answerlens-contents-open')!=='false');
+  const contentsLabel=language==='en'?(contentsOpen?'Collapse contents list':'Expand contents list'):(contentsOpen?'收起目录列表':'展开目录列表');
   const [outline,setOutline]=useState(true);
+  const [notationSearchRequested,setNotationSearchRequested]=useState(false);
   const outlineControl = useRef<HTMLButtonElement>(null);
   const focusOutlineControl = useRef(false);
   useLayoutEffect(() => {
@@ -319,8 +352,36 @@ export function App() {
     setOutline(!outline);
   }
   const notes=useMemo(()=>normalizeNotes(doc?.annotations),[doc?.annotations]);
+  const [questionHover,setQuestionHover]=useState<{id:string;x:number;y:number}|null>(null);
+  const hoveredQuestion=questionHover && notes.find(note=>note.id===questionHover.id)?.text;
+  function findHoveredQuestion(target:EventTarget|null) {
+    if (!(target instanceof Element)) return undefined;
+    const mark=target.closest('.comment:is([data-bind-id], [data-highlight-id], [data-highlight-id-extra])');
+    if (!mark || !container.current?.contains(mark)) return undefined;
+    const ids=[mark.getAttribute('data-bind-id'),mark.getAttribute('data-highlight-id'),
+      ...(mark.getAttribute('data-highlight-id-extra') ?? '').split(';')];
+    return ids.find(id=>id && notes.some(note=>note.id===id && note.text?.trim()));
+  }
+  useEffect(()=>{
+    if (!questionHover) return;
+    const dismiss=()=>setQuestionHover(null);
+    function onEscape(event:KeyboardEvent) {
+      if (event.key==='Escape') dismiss();
+    }
+    window.addEventListener('scroll',dismiss,true);
+    window.addEventListener('blur',dismiss);
+    window.addEventListener('keydown',onEscape);
+    return ()=>{
+      window.removeEventListener('scroll',dismiss,true);
+      window.removeEventListener('blur',dismiss);
+      window.removeEventListener('keydown',onEscape);
+    };
+  },[questionHover]);
+  const [paneTransfer]=useState(incomingPaneTransfer);
+  const [carriedReply,setCarriedReply]=useState<{owner:string;reply:SavedReply;top:number}|null>(null);
+  const equationCapture=useRef<()=>EquationPreview|null>(null);
   const replyViewKey = `answerlens-reply-view:${encodeURIComponent(currentId)}`;
-  const [replyId,setReplyId] = useState(() => localStorage.getItem(replyViewKey));
+  const [replyId,setReplyId] = useState(() => paneTransfer ? '' : localStorage.getItem(replyViewKey));
   const [folders,setFolders] = useState<LibraryFolder[]>([]);
   const [titleDraft,setTitleDraft] = useState<string | null>(null);
   const [renamingTitle,setRenamingTitle] = useState(false);
@@ -382,10 +443,17 @@ export function App() {
     if (doc?.title) document.title=doc.title+' · AnswerLens';
   },[doc?.title]);
   const replies: SavedReply[] = doc?.replies || [];
-  const activeReply = replyId === null
+  const activeReply = carriedReply?.reply ?? (replyId === null
     ? replies.find(reply => localStorage.getItem(
       `answerlens-reply-open:${encodeURIComponent(currentId)}:${encodeURIComponent(reply.id)}`) === '1')
-    : replies.find(reply => reply.id === replyId);
+    : replies.find(reply => reply.id === replyId));
+  const replySource = activeReply && {
+    id:activeReply.childDocumentId || activeReply.id,
+    title:activeReply.title || t("回复"),
+    markdown:activeReply.body,
+    documentHash:activeReply.documentHash,
+    diagrams:activeReply.diagrams,
+  };
   const notesList = useRef<HTMLDivElement>(null);
   const closeReplyControl = useRef<HTMLButtonElement>(null);
   const replyReturn = useRef<{control: HTMLButtonElement; top: number} | null>(null);
@@ -401,24 +469,35 @@ export function App() {
     });
   }
   function setReplyView(id: string) {
-    localStorage.setItem(replyViewKey, id);
+    setCarriedReply(null);
+    if (!carriedReply || id) localStorage.setItem(replyViewKey, id);
     setReplyId(id);
   }
   const [sectionJump, setSectionJump] = useState<{
-    id: string; parent?: {id: string; title: string; markdown: string; documentHash: string}; restoreScroll?: boolean;
+    id: string; source?: PreviewSource & {title:string;documentHash:string}; restoreScroll?: boolean; transferTop?:number;
   } | null>(null);
   const previewRequest = useRef(0);
   const [previewError, setPreviewError] = useState('');
   const [sectionDrop, setSectionDrop] = useState(false);
   const draggedItem = useRef<{type: string; id: string} | null>(null);
+  const [libraryChapterDrag,setLibraryChapterDrag]=useState('');
+  const [chapterDropError,setChapterDropError]=useState<{direction:'previous'|'next';documentId:string;inGraph:boolean;message:string}|null>(null);
+  const chapterLinkPending=useRef(false);
   const sectionScroll = useRef<HTMLDivElement>(null);
   const sectionEnd = useRef<HTMLDivElement>(null);
   const sectionDragType = 'application/x-answerlens-heading';
+  const [equationGeneration,setEquationGeneration]=useState(0);
+  function dismissEquationPreview(){
+    sessionStorage.removeItem('answerlens-equation:'+currentId);
+    setEquationGeneration(n=>n+1);
+  }
   const parentDragType = 'application/x-answerlens-parent';
+  const documentPreviewDragType = 'application/x-answerlens-document-preview';
   const [pdfPreview,setPdfPreview] = useState<OpenPdf | null>(null);
   const pdfRequest = useRef(0);
   const pdfWrites = useRef<Promise<unknown>>(Promise.resolve());
-  const pdfPositionKey = `answerlens-pdf-position:${encodeURIComponent(currentId)}`;
+  const [pdfOwner,setPdfOwner]=useState(paneTransfer?.kind==='pdf' ? paneTransfer.sourceId : currentId);
+  const pdfPositionKey = `answerlens-pdf-position:${encodeURIComponent(pdfOwner)}`;
   function writePdf(work:(store:IDBObjectStore)=>IDBRequest) {
     const write = pdfWrites.current.catch(()=>{}).then(()=>pdfStorage('readwrite',work));
     pdfWrites.current = write;
@@ -427,7 +506,8 @@ export function App() {
   function closePdf() {
     ++pdfRequest.current;
     setPdfPreview(null);
-    void writePdf(store=>store.delete(currentId)).catch(()=>setPreviewError('无法保存 PDF 阅读窗'));
+    if (pdfOwner === currentId && !(paneTransfer?.kind === 'pdf' && paneTransfer.fileId === pdfPreview?.id)) void writePdf(store=>store.delete(currentId)).catch(()=>setPreviewError('无法保存 PDF 阅读窗'));
+    setPdfOwner(currentId);
   }
   async function showPdf(file:PdfFile, request:number, persist:boolean) {
     try {
@@ -438,6 +518,7 @@ export function App() {
       }
       setPdfPreview(opened);
       if (persist) {
+        setPdfOwner(currentId);
         try {await writePdf(store=>store.put(file,currentId));}
         catch {if (request === pdfRequest.current) setPreviewError('无法保存 PDF 阅读窗');}
       }
@@ -446,11 +527,14 @@ export function App() {
     }
   }
   useEffect(()=>{
-    if (!currentId || !globalThis.indexedDB) return;
+    if (!currentId || (paneTransfer && paneTransfer.kind !== 'pdf')) return;
     const request = ++pdfRequest.current;
-    void pdfStorage('readonly',store=>store.get(currentId)).then(file=>{
-      if (file && request === pdfRequest.current) void showPdf(file,request,false);
-    }).catch(()=>{});
+    const transferredPdf = paneTransfer?.kind === 'pdf' ? paneTransfer : null;
+    void pdfStorage('readonly',store=>store.get(transferredPdf?.sourceId ?? currentId)).then(file=>{
+      if (request !== pdfRequest.current) return;
+      if (file && (!transferredPdf || file.id === transferredPdf.fileId)) void showPdf(file,request,false);
+      else if (transferredPdf) setPreviewError('无法恢复右栏预览');
+    }).catch(()=>{if (transferredPdf && request === pdfRequest.current) setPreviewError('无法恢复右栏预览');});
     return ()=>{++pdfRequest.current;};
   },[]);
   useEffect(()=>()=>{if (pdfPreview) void pdfPreview.destroy();},[pdfPreview]);
@@ -473,33 +557,43 @@ export function App() {
   }
   function endPreviewDrag() {
     draggedItem.current = null;
+    setLibraryChapterDrag('');
     setSectionDrop(false);
   }
   const replyScroll = useRef<HTMLDivElement>(null);
   const paneKey = `answerlens-pane:${encodeURIComponent(currentId)}`;
   const sectionViewKey = `${paneKey}:section`;
   const sectionScrollKey = `${paneKey}:section-scroll`;
-  async function openParentPreview(id: string, savedHash?: string) {
+  async function openDocumentPreview(id: string, kind: 'parent' | 'library', savedHash?: string) {
     const request = ++previewRequest.current;
     setPreviewError('');
-    let parent;
+    let source;
     try {
-      parent = await api('/documents/' + encodeURIComponent(id));
+      source = await api('/documents/' + encodeURIComponent(id));
     } catch {
-      if (request === previewRequest.current) setPreviewError('无法打开父文档');
+      if (request === previewRequest.current) setPreviewError(kind === 'parent' ? '无法打开父文档' : '无法在右栏打开文档');
       return;
     }
     if (request !== previewRequest.current) return;
-    const restoreScroll = savedHash === parent.documentHash;
+    if (kind === 'library' && savedHash === undefined) {
+      if (pdfPreview) closePdf();
+      else ++pdfRequest.current;
+      dismissEquationPreview();
+    }
+    const restoreScroll = savedHash === source.documentHash;
     try {
       if (!restoreScroll) localStorage.removeItem(sectionScrollKey);
-      localStorage.setItem(sectionViewKey, JSON.stringify({parentId:id, hash:parent.documentHash}));
+      localStorage.setItem(sectionViewKey, JSON.stringify({[kind === 'parent' ? 'parentId' : 'libraryId']:id, hash:source.documentHash}));
     } catch {}
-    setSectionJump({id, parent, restoreScroll});
+    setSectionJump({id, source, restoreScroll});
   }
   function setSectionView(id: string | null) {
     ++previewRequest.current;
     setPreviewError('');
+    if (!id && sectionJump?.transferTop !== undefined) {
+      setSectionJump(null);
+      return;
+    }
     try {
       localStorage.removeItem(sectionScrollKey);
       if (id) localStorage.setItem(sectionViewKey, JSON.stringify({id, hash:doc?.documentHash}));
@@ -508,15 +602,18 @@ export function App() {
     setSectionJump(id ? {id} : null);
   }
   useLayoutEffect(() => {
+    if (paneTransfer) return;
     ++previewRequest.current;
     endPreviewDrag();
     setSectionJump(null);
     if (!doc?.documentHash) return;
     try {
       const saved = JSON.parse(localStorage.getItem(sectionViewKey) ?? 'null');
-      if (saved?.parentId) {
+      if (typeof saved?.libraryId === 'string' && typeof saved.hash === 'string') {
+        void openDocumentPreview(saved.libraryId,'library',saved.hash);
+      } else if (saved?.parentId) {
         if (doc.ancestors?.some((ancestor: {id:string})=>ancestor.id === saved.parentId)) {
-          void openParentPreview(saved.parentId, saved.hash);
+          void openDocumentPreview(saved.parentId,'parent',saved.hash);
         } else {
           localStorage.removeItem(sectionViewKey);
           localStorage.removeItem(sectionScrollKey);
@@ -532,7 +629,12 @@ export function App() {
     const end = sectionEnd.current;
     if (!sectionJump || !scroll || !end) return;
     end.style.height = '0px';
-    if (sectionJump.parent) {
+    if (sectionJump.transferTop !== undefined) {
+      end.style.height = `${Math.max(0, Math.ceil(sectionJump.transferTop + scroll.clientHeight - scroll.scrollHeight))}px`;
+      scroll.scrollTop = sectionJump.transferTop;
+      return;
+    }
+    if (sectionJump.source) {
       if (!sectionJump.restoreScroll) scroll.scrollTop = 0;
       return;
     }
@@ -543,9 +645,63 @@ export function App() {
     end.style.height = `${Math.max(0, Math.ceil(top + scroll.clientHeight - scroll.scrollHeight))}px`;
     scroll.scrollTop = top;
   }, [sectionJump]);
-  usePaneScroll(sectionScroll, sectionJump && !pdfPreview ? sectionScrollKey : null);
-  usePaneScroll(replyScroll, doc && activeReply && !sectionJump && !pdfPreview ? `${paneKey}:reply:${activeReply.id}` : null);
+  usePaneScroll(sectionScroll, sectionJump && sectionJump.transferTop === undefined && !pdfPreview ? sectionScrollKey : null);
+  usePaneScroll(replyScroll, doc && activeReply && !carriedReply && !sectionJump && !pdfPreview ? `${paneKey}:reply:${activeReply.id}` : null);
   usePaneScroll(notesList, doc && !activeReply && !sectionJump && !pdfPreview ? `${paneKey}:notes` : null);
+  useLayoutEffect(()=>{
+    if (carriedReply && replyScroll.current) replyScroll.current.scrollTop=carriedReply.top;
+  },[carriedReply]);
+
+  useEffect(()=>{
+    const url=new URL(location.href);
+    const token=url.searchParams.get(paneTransferParam);
+    if (token) {
+      url.searchParams.delete(paneTransferParam);
+      history.replaceState(history.state,'',url);
+      sessionStorage.removeItem('answerlens-pane-transfer:'+token);
+    }
+  },[]);
+
+  useEffect(()=>{
+    if (!doc?.id || (paneTransfer?.kind !== 'section' && paneTransfer?.kind !== 'reply')) return;
+    const request=++previewRequest.current;
+    api('/documents/'+encodeURIComponent(paneTransfer.sourceId)).then(source=>{
+      if (request !== previewRequest.current) return;
+      if (paneTransfer.kind === 'section') {
+        if (!source?.documentHash) throw Error('Missing preview');
+        setSectionJump({id:paneTransfer.headingId,source,transferTop:paneTransfer.top});
+      } else {
+        const reply=source?.replies?.find((item:SavedReply)=>item.id===paneTransfer.replyId);
+        if (!reply) throw Error('Missing reply');
+        setCarriedReply({owner:paneTransfer.sourceId,reply,top:paneTransfer.top});
+      }
+    }).catch(()=>{if (request === previewRequest.current) setPreviewError('无法恢复右栏预览');});
+    return ()=>{if (request === previewRequest.current) ++previewRequest.current;};
+  },[doc?.id,paneTransfer]);
+
+  function openMiddleDocument(destination:string) {
+    let pane:PaneTransfer={kind:'notes'};
+    const equation=equationCapture.current?.();
+    if (equation) pane={kind:'equation',preview:equation};
+    else if (pdfPreview) pane={kind:'pdf',sourceId:pdfOwner,fileId:pdfPreview.id};
+    else if (sectionJump) pane={kind:'section',sourceId:sectionJump.source?.id ?? currentId,
+      headingId:sectionJump.id,top:sectionScroll.current?.scrollTop ?? 0};
+    else if (activeReply) pane={kind:'reply',sourceId:carriedReply?.owner ?? currentId,
+      replyId:activeReply.id,top:replyScroll.current?.scrollTop ?? 0};
+    const path='/reader/'+encodeURIComponent(destination);
+    const token=crypto.randomUUID();
+    try {
+      sessionStorage.setItem('answerlens-pane-transfer:'+token,JSON.stringify({destination,pane}));
+    } catch {
+      if (pane.kind !== 'notes') {
+        setPreviewError('无法保留右栏预览');
+        return;
+      }
+      location.assign(path);
+      return;
+    }
+    location.assign(path+'?'+paneTransferParam+'='+token);
+  }
   function openReply(reply: SavedReply, control?: HTMLButtonElement) {
     if (pdfPreview) closePdf();
     else ++pdfRequest.current;
@@ -591,7 +747,6 @@ export function App() {
   const checkedNotes = copyableQuestions.filter(note => checkedQuestions.has(note.id));
   function chooseQuestions(ids: string[]) {
     setCheckedQuestions(new Set(ids));
-    if (!ids.length) setChoosingDetail(false);
     setCopyText('');
     setCopyMessage('');
   }
@@ -601,9 +756,82 @@ export function App() {
     const level = heading.level || 1;
     const end = blocks.findIndex((block, index) =>
       index > start && block.type === 'heading' && (block.level || 1) <= level);
-    return [{heading, endLine: end < 0 ? undefined : blocks[end].startLine - 1, blockIds: blocks.slice(start, end < 0 ? blocks.length : end).map(block => block.id)}];
+    const parent = blocks.slice(0,start).reverse().find(block=>block.type==='heading' && (block.level || 1)<level);
+    return [{heading, parentId:parent?.id, endLine: end < 0 ? undefined : blocks[end].startLine - 1, blockIds: blocks.slice(start, end < 0 ? blocks.length : end).map(block => block.id)}];
   }), [blocks]);
-  const reading=useReading(doc,container,progress=>setDoc((old:any)=>old?{...old,progress}:old));
+  const [readingCursorColor, setReadingCursorColor] = useState(() => {
+    const saved = readingPreference('answerlens-reading-cursor-color') ?? '';
+    return /^#[a-f0-9]{6}$/i.test(saved) ? saved : '';
+  });
+  function updateReadingCursorColor(color: string) {
+    if (color) localStorage.setItem('answerlens-reading-cursor-color', color);
+    else if (localReadingDefault('answerlens-reading-cursor-color')) localStorage.setItem('answerlens-reading-cursor-color','');
+    else localStorage.removeItem('answerlens-reading-cursor-color');
+    setReadingCursorColor(color);
+  }
+  const [centerReadingCursor, setCenterReadingCursor] = useState(
+    () => readingPreference('answerlens-center-reading-cursor') === '1'
+  );
+  const [cursorInsetPercent, setCursorInsetPercent] = useState<number|null>(() => {
+    const value = Number(readingPreference('answerlens-reading-cursor-inset'));
+    return Number.isInteger(value) && value >= 10 && value <= 45 ? value : null;
+  });
+  function updateCursorInset(percent: number|null) {
+    if (percent === null) localStorage.removeItem('answerlens-reading-cursor-inset');
+    else localStorage.setItem('answerlens-reading-cursor-inset', String(percent));
+    setCursorInsetPercent(percent ?? (Number(localReadingDefault('answerlens-reading-cursor-inset')) || null));
+  }
+  const [readingKeys, setReadingKeys] = useState(loadReadingKeys);
+  const [readingKeyError, setReadingKeyError] = useState('');
+  const [readingKeySaved, setReadingKeySaved] = useState(false);
+  const [heatSettings,setHeatSettings]=useState(loadHeatSettings);
+  const [heatSecondsDraft,setHeatSecondsDraft]=useState<string|null>(null);
+  const heatSliderMinSeconds=2;
+  const heatSliderScale=120-heatSliderMinSeconds;
+  const heatSliderValue=heatSettings.seconds===null ? 1
+    : 1-heatSliderScale/(heatSettings.seconds-heatSliderMinSeconds+heatSliderScale);
+  const progressOff=heatSettings.automatic && heatSettings.seconds===null;
+  const heat=useReadingEstimate(container,doc?.id,doc?.documentHash,heatSettings);
+  const reading=useReading(doc,container,progress=>setDoc((old:any)=>old?{...old,progress}:old),readingKeys,
+    centerReadingCursor,cursorInsetPercent === null ? 1/3 : cursorInsetPercent/100,heatSettings.automatic,heat.ratios,progressOff);
+  function updateHeatSettings(patch:Partial<HeatSettings>) {
+    const next={...heatSettings,...patch};
+    saveHeatSettings(next);
+    setHeatSettings(next);
+  }
+  function commitHeatSeconds(value:string) {
+    const input=value.trim();
+    const seconds=Number(input);
+    if (input==='∞') updateHeatSettings({seconds:null});
+    else if (/^\d+$/.test(input) && Number.isSafeInteger(seconds) && seconds>=2) {
+      updateHeatSettings({seconds});
+    }
+    setHeatSecondsDraft(null);
+  }
+  function saveReadingKeys(keys: typeof defaultReadingKeys) {
+    try {
+      localStorage.setItem(readingKeysStorage, JSON.stringify(keys));
+      setReadingKeys(keys);
+      setReadingKeyError('');
+      setReadingKeySaved(true);
+      return true;
+    } catch {
+      setReadingKeySaved(false);
+      setReadingKeyError(language === 'en' ? 'Could not save shortcuts in this browser.' : '无法在当前浏览器中保存快捷键。');
+      return false;
+    }
+  }
+  const readingKeyLabels = {
+    advance: language === 'en' ? 'Mark read and advance' : '标记已读并进入下一段',
+    previous: language === 'en' ? 'Previous block' : '返回上一段',
+    toggle: language === 'en' ? 'Toggle read status' : '切换当前段已读状态',
+    nextUnread: language === 'en' ? 'Next unread block' : '跳到下一未读段',
+    markEarlier: language === 'en' ? 'Mark earlier blocks read' : '标记此前所有段落为已读',
+    ask: language === 'en' ? 'Ask about the current block' : '对光标所在段落提问',
+    notationSearch: language === 'en' ? 'Search notation table' : '搜索符号表',
+    previousUnread: language === 'en' ? 'Previous unread block' : '跳到上一未读段',
+    askDocument: language === 'en' ? 'Ask about the whole document' : '对整篇文档提问',
+  };
   const sectionProgress = useMemo(() => new Map(sections.map(({heading, blockIds}) => {
     let read = 0;
     let total = 0;
@@ -613,7 +841,9 @@ export function App() {
       read += progress.read;
       total += progress.total;
     }
-    return [heading.id, {read, total}];
+    const percent = total ? read / total * 100 : 0;
+    const color = `color-mix(in srgb, var(--al-read) ${percent}%, var(--al-unread))`;
+    return [heading.id, {read, total, percent, color}];
   })), [sections, reading.blockProgress]);
   useLayoutEffect(() => {
     if (!doc?.id || !doc.documentHash) return;
@@ -624,7 +854,8 @@ export function App() {
 
     try {
       const saved = JSON.parse(localStorage.getItem(key) || 'null');
-      if (saved?.documentHash === documentHash && Number.isFinite(saved.top) && saved.top >= 0) {
+      if (!new URLSearchParams(location.search).has(chapterStartParam) &&
+          saved?.documentHash === documentHash && Number.isFinite(saved.top) && saved.top >= 0) {
         window.scrollTo({top: saved.top, behavior: 'instant'});
       }
     } catch {
@@ -656,6 +887,15 @@ export function App() {
   useLayoutEffect(() => {
     setHeadingTargets(Array.from(container.current?.querySelectorAll<HTMLElement>('[data-block-type="heading"][data-block-id]') ?? []));
   }, [blocks]);
+  useLayoutEffect(() => {
+    for (const target of headingTargets) {
+      const progress = sectionProgress.get(target.dataset.blockId ?? '');
+      if (progress) target.style.setProperty('--al-section-color', progress.color);
+    }
+    return () => {
+      for (const target of headingTargets) target.style.removeProperty('--al-section-color');
+    };
+  }, [headingTargets, sectionProgress]);
   const [currentHeading, setCurrentHeading] = useState<string | undefined>();
   const outlineScroll = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -668,16 +908,13 @@ export function App() {
     function update() {
       frame = 0;
       let active: HTMLElement | undefined;
-      const line = (parseFloat(getComputedStyle(headingTargets[0]).scrollMarginTop) || 0) + 1;
+      const headerBottom = document.querySelector('.app-header')?.getBoundingClientRect().bottom ?? 0;
+      const line = (headerBottom + window.innerHeight) / 2;
+      main.style.setProperty('--section-action-y', line+'px');
+      main.style.setProperty('--section-action-x', (main.getBoundingClientRect().left+5)+'px');
       for (const heading of headingTargets) {
         if (heading.getBoundingClientRect().top > line) break;
         active = heading;
-      }
-      const last = headingTargets[headingTargets.length - 1];
-      const lastTop = last.getBoundingClientRect().top;
-      if (window.scrollY > 0 && window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1 &&
-          lastTop >= 0 && lastTop < window.innerHeight) {
-        active = last;
       }
       setCurrentHeading(active?.dataset.blockId);
     }
@@ -688,6 +925,7 @@ export function App() {
     window.addEventListener('scroll', schedule, {passive: true});
     window.addEventListener('resize', schedule);
     const observer = new ResizeObserver(schedule);
+    observer.observe(main);
     observer.observe(main.querySelector('[data-doc-text-root]') ?? main);
     return () => {
       window.removeEventListener('scroll', schedule);
@@ -785,9 +1023,10 @@ export function App() {
     setSaving(true);setSaveMessage('正在保存批注…');
     try {
       const result=await api(`/documents/${doc.id}/annotations`,{...operation,documentHash:doc.documentHash});
-      setDoc((old:any)=>({...old,annotations:result.snapshot,replies:operation.op==='delete'?old.replies?.filter(r=>r.questionId!==operation.id):old.replies}));setSaveMessage('批注已保存到 OneDrive');setFailed(null);onSuccess?.();
-    }catch(e:any){setSaveMessage('未保存 · '+e.message);setFailed({operation,onSuccess});}
+      setDoc((old:any)=>({...old,annotations:result.snapshot,replies:operation.op==='delete'?old.replies?.filter(r=>r.questionId!==operation.id):old.replies}));setSaveMessage('批注已保存到 OneDrive');setFailed(null);
+    }catch(e:any){setSaveMessage('未保存 · '+e.message);setFailed({operation,onSuccess});return;}
     finally{setSaving(false);}
+    onSuccess?.();
   }
   function anchorForQuestion(annotation: Pick<Annotation, 'blockId'>) {
     if (reading.selected?.anchor) return reading.selected.anchor;
@@ -824,7 +1063,7 @@ export function App() {
       prefillQuestion();
     }
   }
-  function startSectionComment(section: typeof sections[number], target: HTMLElement) {
+  function startSectionComment(section: typeof sections[number], target: HTMLElement, button: HTMLElement) {
     if (composer) {
       composerInput.current?.focus({preventScroll:true});
       return;
@@ -836,7 +1075,7 @@ export function App() {
     const sectionQuote = doc.markdown.split('\n')
       .slice(section.heading.startLine - 1, section.endLine).join('\n').trimEnd();
     setSaveMessage('');
-    setComposerAnchor(anchorFromRect(target.getBoundingClientRect()));
+    setComposerAnchor(anchorFromRect(button.getBoundingClientRect()));
     setComposer({
       id:crypto.randomUUID(), type:'COMMENT', blockId:section.heading.id,
       originalText:headingText || section.heading.content, startOffset:0,
@@ -844,30 +1083,94 @@ export function App() {
     });
     prefillQuestion();
   }
-  function saveComment() {
-    if(!text.trim() || !composer)return;
-    mutate({op:'upsert',annotation:{...composer,text:text.trim(),copiedToChatGPT:composer.text === text.trim() && composer.copiedToChatGPT === true}},()=>{if (!composerAnchor) setSelectedNote(composer.id);dismissComposer();});
-  }
-  const [choosingDetail,setChoosingDetail] = useState(false);
-  const copyControl = useRef<HTMLButtonElement>(null);
-  const standardDetail = useRef<HTMLButtonElement>(null);
-  const restoreCopyFocus = useRef(false);
-  const showDetailPicker = choosingDetail && checkedNotes.length > 0;
-  useLayoutEffect(() => {
-    if (showDetailPicker) standardDetail.current?.focus({preventScroll:true});
-    else if (restoreCopyFocus.current && !saving && checkedNotes.length) {
-      restoreCopyFocus.current = false;
-      copyControl.current?.focus({preventScroll:true});
+  useEffect(() => {
+    function onReaderAction(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.repeat) return;
+      const key = readingKey(event, true);
+      const isSearch = key === readingKeys.notationSearch;
+      const askDocument = key === readingKeys.askDocument;
+      if (!isSearch && !askDocument && key !== readingKeys.ask) return;
+      const editable = (target: EventTarget | null) => target instanceof Element &&
+        !!target.closest('input, textarea, select, [contenteditable], [role="textbox"], dialog, [role="dialog"]');
+      const searchField = document.activeElement?.matches('.notation-search');
+      if ((editable(event.target) || editable(document.activeElement)) &&
+          !(isSearch && key === 'meta+f' && searchField)) return;
+      if (isSearch) {
+        if (!doc?.notation) return;
+        event.preventDefault();
+        setOutline(true);
+        setNotationSearchRequested(true);
+        return;
+      }
+      if (composer) {
+        event.preventDefault();
+        composerInput.current?.focus({preventScroll:true});
+        return;
+      }
+      if (askDocument) {
+        if (!doc || saving) return;
+        event.preventDefault();
+        if (activeReply) setReplyView('');
+        if (sectionJump) setSectionView(null);
+        if (pdfPreview) closePdf();
+        dismissEquationPreview();
+        startComment(true);
+        return;
+      }
+      if (!reading.ready || saving || window.getSelection()?.isCollapsed === false) return;
+      const block = container.current?.querySelector<HTMLElement>(
+        'article[data-doc-text-root] [data-reading-current][data-block-id]:not([data-diagram-block])'
+      );
+      if (!block?.dataset.blockId) return;
+      const {text:quote} = indexBlock(block);
+      if (!quote.trim()) return;
+      event.preventDefault();
+      hostDraft?.cancel();
+      setHostDraft(null);
+      reading.clearSelection();
+      setSaveMessage('');
+      setComposerAnchor(anchorFromRect(block.getBoundingClientRect()));
+      setComposer({
+        id:crypto.randomUUID(),type:'COMMENT',blockId:block.dataset.blockId,
+        originalText:quote,startOffset:0,endOffset:quote.length,createdA:Date.now(),
+      });
+      prefillQuestion();
     }
-  }, [showDetailPicker, saving, checkedNotes.length]);
-  function closeDetailPicker() {
-    restoreCopyFocus.current = true;
-    setChoosingDetail(false);
+    window.addEventListener('keydown',onReaderAction);
+    return ()=>window.removeEventListener('keydown',onReaderAction);
+  });
+
+  function saveComment(copy = false) {
+    const question = text.trim();
+    if (!question || !composer) return;
+    const annotation = {...composer, text:question, copiedToChatGPT:composer.text === question && composer.copiedToChatGPT === true};
+    void mutate({op:'upsert',annotation},()=>{
+      if (!composerAnchor) setSelectedNote(annotation.id);
+      dismissComposer();
+      if (copy) void copyQuestions([annotation]);
+    });
   }
-  async function copyQuestions(detail: number) {
-    closeDetailPicker();
+  const [markerColor,setMarkerColor]=useState(()=>readingPreference('answerlens-marker-color') || '#edcc79');
+  useLayoutEffect(()=>{
+    const rgb=[1,3,5].map(i=>parseInt(markerColor.slice(i,i+2),16)/255)
+      .map(v=>v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4);
+    const style=document.documentElement.style;
+    style.setProperty('--al-marker',markerColor);
+    style.setProperty('--al-marker-text',0.2126*rgb[0]+0.7152*rgb[1]+0.0722*rgb[2]>0.179?'#000':'#fff');
+  },[markerColor]);
+  const [detailEnabled,setDetailEnabled]=useState(()=>readingPreference('answerlens-detail-enabled')==='true');
+  const [detailLevel,setDetailLevel]=useState(()=>{
+    const saved=Number(readingPreference('answerlens-detail-level') ?? 2);
+    return Number.isInteger(saved) && saved>=0 && saved<5 ? saved : 2;
+  });
+  const detailKey='answerlens-detail-'+language+'-'+detailLevel;
+  const [instructions,setInstructions]=useState<Record<string,string>>(()=>{
+    try {return JSON.parse(readingPreference('answerlens-detail-instructions') || '{}') || {};} catch {return {};}
+  });
+  async function copyQuestions(questions = checkedNotes) {
+    const detail=detailEnabled ? detailLevel : 2;
     setCopyMessage('正在整理疑问…');setCopyText('');
-    const result=formatQuestions({annotations:checkedNotes}, doc?.markdown, blocks, doc?.id, detail, replyLanguage, language);
+    const result=formatQuestions({annotations:questions}, doc?.markdown, blocks, doc?.id, detail, replyLanguage, language, detailEnabled ? instructions[detailKey] : undefined);
     if(result.count) result.text=[doc.title,...(doc.ancestors ?? []).map(a=>a.question).filter(Boolean),result.text].join("\n\n");
     if(!result.count){setCopyMessage('先添加并保存疑问，再复制到 ChatGPT。');return;}
     try {
@@ -878,7 +1181,7 @@ export function App() {
       return;
     }
     setCopyMessage(`已复制 ${result.count} 条疑问，切回原 ChatGPT 会话粘贴即可。`);
-    await mutate({op:'mark-copied',ids:checkedNotes.map(note=>note.id)});
+    await mutate({op:'mark-copied',ids:questions.map(note=>note.id)});
   }
   const onDraft = (draft: HostDraft | null) => {
     setHostDraft(draft);
@@ -897,15 +1200,52 @@ export function App() {
             <QuestionQuote markdown={quoteFor(composer)}/>
             <textarea ref={composerInput} aria-label={t("输入阅读疑问")} placeholder={t("哪里不理解？")} value={text} onChange={e=>setText(e.target.value)}
               onKeyDown={event=>{
-                if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
                 event.preventDefault();
-                if (!saving && !event.repeat) saveComment();
+                if (!saving && !event.repeat) saveComment(event.metaKey);
               }}/>
             {composerAnchor && saveMessage.startsWith("未保存") && <p role="alert">{t(saveMessage)}</p>}
-            <div className="line"><button disabled={saving} onClick={dismissComposer}>{t("取消")}</button><button className="primary" onClick={saveComment} disabled={saving||!text.trim()}>{t(saving?'保存中…':'保存疑问')}</button></div></div>;
+            <div className="line"><button disabled={saving} onClick={dismissComposer}>{t("取消")}</button><button className="primary" onClick={()=>saveComment()} disabled={saving||!text.trim()}>{t(saving?'保存中…':'保存疑问')}</button><button type="button" onClick={()=>saveComment(true)} disabled={saving||!text.trim()}>{t("保存并复制疑问")} <kbd>⌘↵</kbd></button></div></div>;
+  function jumpToHeading(id: string) {
+    heat.interrupt();
+    container.current?.querySelector(`[data-block-id="${CSS.escape(id)}"]`)?.scrollIntoView({block:'start'});
+  }
+
+  function chapterDropZone(direction: 'previous'|'next', documentId: string, available: boolean, graphTitle?: string) {
+    const inGraph = graphTitle !== undefined;
+    const error = chapterDropError?.direction === direction && chapterDropError.documentId === documentId &&
+      chapterDropError.inGraph === inGraph
+      ? <p className="chapter-drop-error" role="alert">{t(chapterDropError.message)}</p> : null;
+    if (!libraryChapterDrag || !available || libraryChapterDrag === documentId) return error;
+    return <>
+      <div className={'chapter-drop-zone chapter-drop-'+direction}
+        onDragOver={event=>{
+          if (!event.dataTransfer.types.includes(documentPreviewDragType)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect='copy';
+        }}
+        onDrop={event=>{
+          const targetId=event.dataTransfer.getData(documentPreviewDragType);
+          if (targetId !== libraryChapterDrag || draggedItem.current?.id !== targetId) return;
+          event.preventDefault();
+          endPreviewDrag();
+          if (chapterLinkPending.current) return;
+          chapterLinkPending.current=true;
+          setChapterDropError(null);
+          void api('/documents/'+encodeURIComponent(documentId)+'/library',{op:'sequence',direction,targetId})
+            .then(updateLibrary)
+            .catch(error=>setChapterDropError({direction,documentId,inGraph,message:(error as Error).message}))
+            .finally(()=>{chapterLinkPending.current=false;});
+        }}>
+        {t(direction === 'previous' ? '拖到这里设为上一篇' : '拖到这里设为下一篇')}{graphTitle ? ' · '+graphTitle : ''}
+      </div>
+      {error}
+    </>;
+  }
+
   const nextTitle = nextDraft?.title ?? /^#{1,6}\s+(.+)$/m.exec(nextDraft?.markdown ?? '')?.[1]
     ?.replace(/^\*\*|\*\*$/g,'').slice(0,200) ?? '';
-  return <div className="answerlens-shell" ref={shell}>
+  return <div className="answerlens-shell" ref={shell} style={{'--al-reading-cursor':readingCursorColor || undefined} as React.CSSProperties}>
     {copiedHighlightSelectors && <style>{`${copiedHighlightSelectors} {
       background: transparent !important;
       box-shadow: none;
@@ -952,7 +1292,7 @@ export function App() {
       </nav>}
       {renameTitleError && <div className="document-title-error" role="alert">{t(renameTitleError)}</div>}
       <div className="header-actions">
-      <details className="settings" ref={settings}>
+      <details className="settings" name="reader-header-menu" ref={settings}>
         <summary aria-label={t("设置")} title={t("设置")}><span aria-hidden="true">⚙︎</span></summary>
         <div className="settings-panel">
           <label className="settings-language">{t("语言")}
@@ -968,6 +1308,24 @@ export function App() {
             </select>
           </label>
           <p className="settings-help" id="reply-language-help">{t("复制的提示词使用界面语言，ChatGPT 按这里选择的语言回答。")}</p>
+          <label>{language==='en'?'Customize reply detail':'自定义回答详细度'}
+            <input className="detail-enabled" type="checkbox" checked={detailEnabled} onChange={e=>{
+              setDetailEnabled(e.target.checked);localStorage.setItem('answerlens-detail-enabled',String(e.target.checked));
+            }}/>
+          </label>
+          {detailEnabled && <div className="detail-settings">
+            <strong>{t(answerDetailLevels[detailLevel].label)}</strong>
+            <input type="range" min="0" max="4" step="1" value={detailLevel}
+              aria-label={language==='en'?'Reply detail':'回答详细度'} aria-valuetext={t(answerDetailLevels[detailLevel].label)}
+              onChange={e=>{setDetailLevel(e.target.valueAsNumber);localStorage.setItem('answerlens-detail-level',e.target.value);}}/>
+            <label>{language==='en'?'Prompt for this level':'此档提示词'}
+              <textarea key={detailKey} rows={3} value={instructions[detailKey] ?? defaultDetailInstruction(detailLevel,language)}
+                placeholder={defaultDetailInstruction(detailLevel,language)} onChange={e=>{
+                  const next={...instructions,[detailKey]:e.target.value};
+                  setInstructions(next);localStorage.setItem('answerlens-detail-instructions',JSON.stringify(next));
+                }}/>
+            </label>
+          </div>}
           <label className="settings-theme">{t("外观")}
             <select value={themePreference} onChange={event=>{
               const value = event.currentTarget.value;
@@ -978,12 +1336,122 @@ export function App() {
               <option value="dark">{t("深色")}</option>
             </select>
           </label>
+          <label>{language==='en'?'Highlight color':'普通高亮颜色'} <input type="color" aria-label={language==='en'?'Highlight color':'普通高亮颜色'}
+            value={markerColor} onChange={e=>{setMarkerColor(e.target.value);localStorage.setItem('answerlens-marker-color',e.target.value);}}/></label>
           <h2 id="accent-title">{t("主题色")}</h2>
           <div className="accent-palettes" role="group" aria-labelledby="accent-title">
             {accentPalettes.map(palette=><button type="button" key={palette.id}
-              aria-pressed={palette===accent} onClick={()=>setAccentId(palette.id)}>
+              aria-pressed={palette===accent} onClick={()=>{
+                localStorage.setItem('answerlens-accent', palette.id);
+                setAccentId(palette.id);
+              }}>
               <span aria-hidden="true" style={{backgroundColor:palette[theme]}}/>{t(palette.label)}
             </button>)}
+          </div>
+          <details className="reading-shortcut-menu">
+            <summary>{language === 'en' ? 'Reading shortcuts' : '阅读快捷键'}</summary>
+            <p>{language === 'en' ? 'Focus a field and press a letter or digit, optionally with Shift.' : '选中输入框后按字母或数字，可搭配 Shift。'}</p>
+            <label>
+              <input type="checkbox" checked={centerReadingCursor} onChange={event=>{
+                const checked = event.currentTarget.checked;
+                localStorage.setItem('answerlens-center-reading-cursor', checked ? '1' : '0');
+                setCenterReadingCursor(checked);
+              }}/>
+              {language === 'en' ? 'Follow reading cursor' : '跟随阅读光标'}
+            </label>
+            <div className="reading-cursor-position">
+              <label>{language === 'en' ? 'Cursor return position' : '光标回落位置'}
+                <input type="range" min={10} max={45} step={1} value={cursorInsetPercent ?? 33}
+                  aria-valuetext={cursorInsetPercent === null ? '33⅓%' : cursorInsetPercent+'%'}
+                  onChange={event=>updateCursorInset(Number(event.currentTarget.value))}/>
+                <output>{cursorInsetPercent === null ? '33⅓%' : cursorInsetPercent+'%'}</output>
+              </label>
+              {cursorInsetPercent !== null && <button type="button" onClick={()=>updateCursorInset(null)}>
+                {language === 'en' ? 'Reset position' : '恢复默认位置'}
+              </button>}
+            </div>
+            <div className="reading-cursor-color">
+              <label>{language === 'en' ? 'Reading cursor color' : '阅读光标颜色'} <input type="color"
+                value={readingCursorColor || accent[theme]} onChange={event=>updateReadingCursorColor(event.currentTarget.value)}/></label>
+              {readingCursorColor && <button type="button" onClick={()=>updateReadingCursorColor('')}>
+                {t('跟随主题')}
+              </button>}
+            </div>
+            <div className="reading-shortcuts">
+              {(Object.keys(defaultReadingKeys) as (keyof typeof defaultReadingKeys)[]).map(action =>
+                <label key={action}>
+                  <input readOnly value={formatReadingKey(readingKeys[action])}
+                    aria-label={readingKeyLabels[action]} onKeyDown={event=>{
+                      if (event.repeat || ['Tab','Escape','Shift','Control','Alt','Meta'].includes(event.key)) return;
+                      const key = readingKey(event.nativeEvent, action === 'notationSearch');
+                      setReadingKeySaved(false);
+                      if (!key) {
+                        setReadingKeyError(language === 'en'
+                          ? 'Use an English letter or digit, optionally with Shift.'
+                          : '请切到英文输入，按字母或数字，可搭配 Shift。');
+                        return;
+                      }
+                      event.preventDefault();
+                      event.stopPropagation();
+                      if (Object.entries(readingKeys).some(([name,binding])=>name !== action && binding === key)) {
+                        setReadingKeyError(language === 'en' ? 'That shortcut is already assigned.' : '该快捷键已被占用。');
+                        return;
+                      }
+                      if (saveReadingKeys({...readingKeys,[action]:key})) event.currentTarget.blur();
+                    }}/>
+                  {readingKeyLabels[action]}
+                </label>
+              )}
+            </div>
+            {readingKeyError && <p role="alert">{readingKeyError}</p>}
+            {readingKeySaved && <p role="status">{language === 'en' ? 'Shortcuts saved. You can try the new shortcut now.' : '快捷键已保存，可以直接试按。'}</p>}
+            <button type="button" onClick={()=>saveReadingKeys(defaultReadingKeys)}>
+              {language === 'en' ? 'Reset reading shortcuts' : '恢复默认快捷键'}
+            </button>
+          </details>
+          <div className="reading-heat-settings">
+            <label>{language==='en'?'Reading mode':'阅读模式'}
+              <select value={heatSettings.automatic?'automatic':'manual'}
+                onChange={event=>updateHeatSettings({automatic:event.currentTarget.value==='automatic'})}>
+                <option value="manual">{language==='en'?'Manual':'手动标注'}</option>
+                <option value="automatic">{language==='en'?'Automatic (Beta)':'自动阅读（Beta）'}</option>
+              </select>
+            </label>
+            {heatSettings.automatic && <>
+              <label>{language==='en'?'Reading area top':'阅读区上边界'}
+                <input type="range" min={0} max={Math.floor(heatSettings.bottom-10)} value={Math.round(heatSettings.top)}
+                  onChange={event=>updateHeatSettings({top:Number(event.currentTarget.value)})}/>
+                <output>{Math.round(heatSettings.top)}%</output>
+              </label>
+              <label>{language==='en'?'Reading area bottom':'阅读区下边界'}
+                <input type="range" min={Math.ceil(heatSettings.top+10)} max={100} value={Math.round(heatSettings.bottom)}
+                  onChange={event=>updateHeatSettings({bottom:Number(event.currentTarget.value)})}/>
+                <output>{Math.round(heatSettings.bottom)}%</output>
+              </label>
+              <div className="reading-heat-time">
+                <label>{language==='en'?'Time to read':'完全变色所需时间'}
+                  <input type="range" min={0} max={1} step="any" value={heatSliderValue}
+                    aria-valuetext={progressOff ? (language==='en'?'∞ · Progress off':'∞ · 关闭进度') : String(heatSettings.seconds)}
+                    onChange={event=>{
+                      const value=Number(event.currentTarget.value);
+                      setHeatSecondsDraft(null);
+                      updateHeatSettings({seconds:value>=1 ? null : Math.min(Number.MAX_SAFE_INTEGER,Math.round(heatSliderMinSeconds+heatSliderScale*value/(1-value)))});
+                    }}/>
+                </label>
+                <input className="reading-heat-seconds" inputMode="numeric"
+                  aria-label={language==='en'?'Time to read in seconds':'完全变色所需秒数'}
+                  value={heatSecondsDraft ?? String(heatSettings.seconds ?? '∞')}
+                  onChange={event=>setHeatSecondsDraft(event.currentTarget.value)}
+                  onBlur={event=>commitHeatSeconds(event.currentTarget.value)}
+                  onKeyDown={event=>{
+                    if (event.key==='Enter' && !event.nativeEvent.isComposing) {
+                      event.preventDefault();
+                      event.currentTarget.blur();
+                    }
+                  }}/>
+                <span>{progressOff ? (language==='en'?'Progress off':'进度已关闭') : (language==='en'?'s':'秒')}</span>
+              </div>
+            </>}
           </div>
           <h2>{t("配色")}</h2>
           <div className="reading-palette">
@@ -1012,6 +1480,8 @@ export function App() {
       style={{'--notes-width': notesWidth === null ? undefined : `${notesWidth}px`,
         '--outline-width': outlineWidth === null ? undefined : `${outlineWidth}px`} as React.CSSProperties}>
       <div className="outline-shell" data-expanded={outline}>
+        {outline && <PanelResize panel="outline" label={t(library ? "调整阅读库宽度" : "调整回答目录宽度")} direction={1} resize={resizeOutline}/>}
+        <div className="outline-heading">
         <h2 className="outline-title">
           {(currentId || !outline) ? <button type="button" className="left-view-switch"
             ref={!outline ? outlineControl : undefined}
@@ -1026,33 +1496,76 @@ export function App() {
           </button> : t("阅读库")}
           {library && <small> {documents.length}</small>}
         </h2>
-        <nav className={`library ${library ? 'reading-library' : 'answer-outline'}`}
-          aria-label={t(library ? "阅读库" : "目录")} inert={!outline}>
-          <PanelResize panel="outline" label={t(library ? "调整阅读库宽度" : "调整回答目录宽度")} direction={1} resize={resizeOutline}/>
-          <div className="outline-scroll" ref={outlineScroll}>
-            <div className="outline-heading">
-              <button type="button" ref={outline ? outlineControl : undefined}
+          {outline && !library && doc && <button className="panel-action-button contents-fold" type="button"
+            title={contentsLabel} aria-label={contentsLabel} aria-expanded={contentsOpen} aria-controls="contents-list"
+            onClick={()=>{localStorage.setItem('answerlens-contents-open',String(!contentsOpen));setContentsOpen(!contentsOpen);}}>
+            <PanelActionIcon action={contentsOpen?'collapse':'expand'}/></button>}
+          {outline && <button type="button" ref={outline ? outlineControl : undefined}
                 className="panel-action-button" title={t(library ? "收起阅读库" : "收起目录")}
                 aria-label={t(library ? "收起阅读库" : "收起目录")} aria-expanded={true}
-                onClick={toggleOutlineFromLeft}><PanelActionIcon action="collapse"/></button>
-            </div>
-            {library ? <LibraryList t={t} documents={documents} folders={folders} currentId={currentId} currentReadPercent={reading.blockProgress?.size ? reading.readPercent : undefined} onChange={updateLibrary}/> : sections.map(({heading})=>{
+                onClick={toggleOutlineFromLeft}><PanelActionIcon action="collapse"/></button>}
+        </div>
+        <nav className={`library ${library ? 'reading-library' : 'answer-outline'}`}
+          aria-label={t(library ? "阅读库" : "目录")} inert={!outline}>
+
+          <div className="outline-scroll" id="contents-list" hidden={!library && !contentsOpen} ref={outlineScroll}>
+
+            {library ? <LibraryList t={t} documents={documents} folders={folders} currentId={currentId} currentReadPercent={reading.blockProgress?.size ? reading.readPercent : undefined} onChange={updateLibrary}
+              onPreviewDrag={(event,id)=>{
+                startPreviewDrag(event,documentPreviewDragType,id);
+                setLibraryChapterDrag(id);
+                setChapterDropError(null);
+              }} onPreviewDragEnd={endPreviewDrag}/> : sections.map(({heading})=>{
           const title = heading.content.replace(/\[([^\]]+)\]\([^)]+\)/g,'$1').replace(/\*\*|__|`/g,'');
-          const {read, total} = sectionProgress.get(heading.id)!;
-          const percent = total ? read / total * 100 : 0;
+          const {read, total, percent, color} = sectionProgress.get(heading.id)!;
           const displayPercent = read === total && total ? 100 : Math.min(99, Math.round(percent));
           return <button key={heading.id} draggable onDragStart={event=>startPreviewDrag(event,sectionDragType,heading.id)}
-                onDragEnd={endPreviewDrag} className="left-panel-item" aria-current={currentHeading === heading.id ? "location" : undefined} title={`${t("已读")} ${displayPercent}%`} style={{
-              color: `color-mix(in srgb, var(--al-read) ${percent}%, var(--al-unread))`,
-              paddingInlineStart: 10 + Math.max(0, (heading.level || 1) - (sections[0].heading.level || 1)) * 10}}
-              onClick={()=>container.current?.querySelector(`[data-block-id="${heading.id}"]`)?.scrollIntoView({block:'start'})}>{title}</button>
+                onDragEnd={endPreviewDrag} className="left-panel-item" aria-current={currentHeading === heading.id ? "location" : undefined} title={progressOff ? undefined : `${t("已读")} ${displayPercent}%`} style={{
+              '--al-section-color': color,
+              color: 'var(--al-section-color)',
+              paddingInlineStart: 10 + Math.max(0, (heading.level || 1) - (sections[0].heading.level || 1)) * 10} as React.CSSProperties}
+              onClick={()=>jumpToHeading(heading.id)}>{title}</button>
 
         })}</div>
-          {!library && doc && <RelationshipGraph key={doc.id} id={doc.id} english={language==='en'} revision={doc.replies} library={documents}/>}
+          {doc && <RelationshipGraph fill={!library && !contentsOpen} notation={doc.notation} key={doc.id} id={doc.id} english={language==='en'} revision={doc.replies} library={documents}
+            searchShortcut={formatReadingKey(readingKeys.notationSearch)} searchRequested={notationSearchRequested}
+            onSearchFocused={()=>setNotationSearchRequested(false)}
+            renderChapterDrop={(id,direction,available,title)=>chapterDropZone(direction,id,available,title)}
+            onPreviewDrag={(event,id)=>startPreviewDrag(event,documentPreviewDragType,id)} onPreviewDragEnd={endPreviewDrag}/>}
         </nav>
       </div>
       {<>
-        <main className="answer-document" ref={container}
+        <main className="answer-document" ref={container} data-reading-progress-off={progressOff || undefined} data-reading-mode={heatSettings.automatic ? 'automatic' : undefined} data-question-hover={hoveredQuestion ? '' : undefined}
+          onPointerOver={event=>{
+            if (event.pointerType==='touch' || event.buttons) return;
+            const id=findHoveredQuestion(event.target);
+            if (id) {
+              const {clientX:x,clientY:y}=event;
+              setQuestionHover(previous=>previous?.id===id ? previous : {id,x,y});
+            }
+          }}
+          onPointerOut={event=>{
+            if (questionHover && findHoveredQuestion(event.relatedTarget)!==questionHover.id) setQuestionHover(null);
+          }}
+          onPointerLeave={()=>setQuestionHover(null)}
+          onDragOver={event=>{
+            const item = draggedItem.current;
+            if (event.defaultPrevented || !item ||
+                (item.type !== documentPreviewDragType && item.type !== sectionDragType) ||
+                !event.dataTransfer.types.includes(item.type)) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect='copy';
+          }}
+          onDrop={event=>{
+            const item = draggedItem.current;
+            if (event.defaultPrevented || !item ||
+                (item.type !== documentPreviewDragType && item.type !== sectionDragType) ||
+                event.dataTransfer.getData(item.type) !== item.id) return;
+            event.preventDefault();
+            endPreviewDrag();
+            if (item.type === sectionDragType) jumpToHeading(item.id);
+            else if (item.id !== doc?.id) openMiddleDocument(item.id);
+          }}
           onContextMenuCapture={event=>{
             if (!hostDraft && !reading.selected) return;
             event.preventDefault();
@@ -1069,20 +1582,28 @@ export function App() {
           const target = event.target;
           if (!(target instanceof Element) || target.closest('button, a, input, textarea, select, [role="button"], mark, [data-annotation-id]')) return;
           const insideBlock = target.closest('[data-block-id]');
-          if (insideBlock && !window.getSelection()?.isCollapsed) return;
+          if (insideBlock && window.getSelection()?.isCollapsed === false) return;
+          if (event.button === 0 && event.detail === 1 && insideBlock &&
+              !target.closest('.annotation-exclude, [data-diagram-control], [contenteditable]')) {
+            reading.selectBlock(insideBlock);
+          }
           hostDraft?.cancel();
           setHostDraft(null);
           reading.clearSelection();
-        }}>{doc ? <Viewer ref={viewer} blocks={blocks} markdown={doc.markdown} annotations={notes}
+        }}>
+          {doc && chapterDropZone('previous',doc.id,!doc.ancestors?.length && !doc.sequence?.previous)}
+          {doc?.sequence?.previous && !doc.ancestors?.length && <nav className="chapter-previous" aria-label={t('上一篇')}>
+            <a href={'/reader/'+encodeURIComponent(doc.sequence.previous.id)}>{t('上一篇')} · {doc.sequence.previous.title}</a>
+          </nav>}
+          {doc ? <Viewer ref={viewer} blocks={blocks} markdown={doc.markdown} annotations={notes}
           onAddAnnotation={annotation=>mutate({op:'upsert',annotation})} onSelectAnnotation={selectQuestionFromBody} selectedAnnotationId={selectedNote}
           mode="selection" inputMethod="drag" clickAWord={false} taterMode={false} maxWidth={880} allowImages={false}
           quickLabels={false} disableCodePathValidation onHostDraft={onDraft} onDeleteAnnotation={id=>mutate({op:'delete',id})}
           onEditAnnotation={(id,updates)=>{const old=notes.find(n=>n.id===id);if(old)mutate({op:'upsert',annotation:{...old,...updates}});}}/> : <div className="loading">{t("正在打开回答…")}</div>}
+          {doc?.diagrams?.length>0 && <DiagramRepairs doc={doc} root={container} english={language==='en'}/>}
           {doc?.sequence && !doc.ancestors?.length && <footer className="chapter-navigation">
+            {chapterDropZone('next',doc.id,!doc.sequence?.next)}
             <nav aria-label={t('前后篇')}>
-              {doc.sequence.previous && <a href={'/reader/'+encodeURIComponent(doc.sequence.previous.id)}>
-                {t('上一篇')} · {doc.sequence.previous.title}
-              </a>}
               {doc.sequence.next ? <a href={'/reader/'+encodeURIComponent(doc.sequence.next.id)}>
                 {t('下一篇')} · {doc.sequence.next.title}
               </a> : !nextDraft && <button type="button" onClick={()=>{setNextDraft({markdown:''});setNextError('');}}>
@@ -1101,6 +1622,7 @@ export function App() {
                 <button type="submit" className="primary" disabled={nextSaving || !nextDraft.markdown.trim()}>{t('保存下一篇')}</button>
               </div>
             </form>}
+            <ReadingTip key={doc.id} english={language==='en'} keys={readingKeys}/>
           </footer>}
         </main>
         <aside className="notes-panel" data-section-drop={sectionDrop || undefined}
@@ -1129,6 +1651,7 @@ export function App() {
               }
               ++previewRequest.current;
               setPreviewError('');
+              dismissEquationPreview();
               void showPdf({id:crypto.randomUUID(),name:files[0].name,blob:files[0]},request,true);
               return;
             }
@@ -1137,35 +1660,50 @@ export function App() {
             if (item.type === parentDragType && doc?.ancestors?.some((ancestor: {id:string})=>ancestor.id === item.id)) {
               if (pdfPreview) closePdf();
               else ++pdfRequest.current;
-              void openParentPreview(item.id);
+              dismissEquationPreview();
+              void openDocumentPreview(item.id,'parent');
+            } else if (item.type === documentPreviewDragType) {
+              void openDocumentPreview(item.id,'library');
             } else if (item.type === sectionDragType && sections.some(({heading})=>heading.id === item.id)) {
               if (pdfPreview) closePdf();
               else ++pdfRequest.current;
+              dismissEquationPreview();
               setSectionView(item.id);
             }
           }}>
           <PanelResize panel="notes" label={t("调整疑问栏宽度")} direction={-1} resize={resizeNotes}/>
           {previewError && <p role="alert">{t(previewError)}</p>}
           <div className="notes-overview" hidden={!!activeReply || !!sectionJump || !!pdfPreview}>
-          <div className="progress-card">
-          <div className="line"><h2>{t("阅读进度")}</h2><strong>{reading.percent}%</strong></div>
-          <progress className="reading-progress" aria-label={t("阅读进度")} value={reading.percent} max={100}/>
-          <div className="legend"><span className="legend-read"><i/>{t("已读")}</span><span><i/>{t("未读")}</span></div>
+          {!progressOff && <div className="progress-card">
+          <div className="progress-hover">
+            <progress className="reading-progress" tabIndex={0} aria-label={t("阅读进度")} aria-describedby="reading-progress-tooltip" value={reading.percent} max={100}/>
+            <div className="progress-tooltip" id="reading-progress-tooltip" role="tooltip">
+              <div className="legend">
+                <span className="legend-read"><i/>{heatSettings.automatic ? (language==='en'?'Estimated read':'估计已读') : t("已读")} {reading.percent}%</span>
+                <span><i/>{t("未读")} {100-reading.percent}%</span>
+              </div>
+            </div>
+          </div>
           {reading.status && <div className="save-status" role="status">{t(reading.status)}</div>}
-          {reading.status.includes('未保存')&&<button onClick={reading.retry}>{t("重试保存")}</button>}</div>
-          <div className="notes-title"><h2>{t("我的疑问")} <small>{notes.filter(n=>(n as any).resolved).length}/{notes.length} {t("已解决")}</small></h2><div className="header-actions"><button onClick={()=>startComment(true)}>{t("＋ 整体疑问")}</button>
-          <button type="button" aria-expanded={importReplies} disabled={!copyableQuestions.length} onClick={()=>setImportReplies(!importReplies)}>{t("导入回复")}</button></div></div>
+          {reading.status.includes('未保存')&&<QuestionAction icon="retry" label={t("重试保存")} onClick={reading.retry}/>}</div>}
+          <div className="notes-title"><h2>{t("我的疑问")} <small>{notes.filter(n=>(n as any).resolved).length}/{notes.length} {t("已解决")}</small></h2><div className="header-actions"><QuestionAction icon="ask" label={t("＋ 整体疑问")} onClick={()=>startComment(true)}/>
+          <QuestionAction icon="import" label={t("导入回复")} aria-expanded={importReplies} disabled={!copyableQuestions.length} onClick={()=>setImportReplies(!importReplies)}/></div></div>
           {importReplies && doc && <ReplyImport t={t} doc={doc} documents={documents} questions={copyableQuestions}
             onSaved={replies=>setDoc((old:any)=>({...old,replies}))} onClose={()=>setImportReplies(false)}/>}
           {!composerAnchor && questionComposer}
           {copyableQuestions.length > 0 && <div className="line question-selection">
             <small aria-live="polite">{language === "en" ? `${checkedNotes.length} selected` : `已选 ${checkedNotes.length} 条`}</small>
-            <button disabled={checkedNotes.length === copyableQuestions.length} onClick={()=>chooseQuestions(copyableQuestions.map(note=>note.id))}>{t("全选")}</button>
-            <button disabled={!checkedNotes.length} onClick={()=>chooseQuestions([])}>{t("清空")}</button>
+            <QuestionAction icon="selectAll" label={t("全选")} disabled={checkedNotes.length === copyableQuestions.length} onClick={()=>chooseQuestions(copyableQuestions.map(note=>note.id))}/>
+            <QuestionAction icon="clear" label={t("清空")} disabled={!checkedNotes.length} onClick={()=>chooseQuestions([])}/>
+            <QuestionAction icon="prompt" label={t("生成并复制 ChatGPT 提示词")} className="primary copy-button" disabled={saving || !checkedNotes.length}
+              onClick={()=>void copyQuestions()}/>
           </div>}
-          <div className="notes-list" ref={notesList}>{notes.map(note=><article key={note.id} className={'note-card'+(selectedNote===note.id?' selected':'')} onClick={()=>{
+          <div className="notes-list" ref={notesList}>{notes.map(note=>{
+            const resolved=Boolean((note as any).resolved);
+            const collapsed=resolved && !expandedResolved.has(note.id);
+            return <article key={note.id} className={'note-card'+(selectedNote===note.id?' selected':'')} onClick={()=>{
               setSelectedNote(note.id);
-              if (copyableQuestions.includes(note) && !checkedQuestions.has(note.id)) {
+              if (!collapsed && copyableQuestions.includes(note) && !checkedQuestions.has(note.id)) {
                 chooseQuestions([...checkedQuestions,note.id]);
               }
             }} onDoubleClick={event=>{
@@ -1176,41 +1714,40 @@ export function App() {
                 jumpToQuestion(note);
               }
             }}>
-            <div className="note-context">
+            {resolved && <Tooltip content={language==='en'?(collapsed?'Expand question':'Collapse question'):(collapsed?'展开疑问':'收起疑问')}><button className="resolved-summary" aria-expanded={!collapsed} onClick={e=>{e.stopPropagation();showResolved(note.id,collapsed);}}>
+              <span aria-label={t("已解决")}>✓</span><span className="resolved-title">{note.text.split(/\r?\n/)[0] || t("已解决")}</span><span aria-hidden="true">{collapsed?'▸':'▾'}</span>
+            </button></Tooltip>}
+            {!collapsed && <>            <div className="note-context">
               <QuestionQuote markdown={quoteFor(note)}/>
               <p>{note.text}</p>
             </div>
-            {replies.filter(reply=>reply.questionId===note.id).map(reply=>
-              <button key={reply.id} type="button" className="linked-reply" data-reply-id={reply.id} onClick={event=>{
+            {replies.filter(reply=>reply.questionId===note.id).map(reply=>{
+              const readingId=reply.childDocumentId || reply.sourceId;
+              return <div key={reply.id} className="linked-reply-row">
+              {readingId && <Tooltip content={t("在中间栏打开回复")}>
+                <a className="open-reply-reading" href={'/reader/'+encodeURIComponent(readingId)}
+                  aria-label={[t("在中间栏打开回复"),reply.title].filter(Boolean).join(' · ')}
+                  onClick={event=>event.stopPropagation()}><PanelActionIcon action="openReading"/></a>
+              </Tooltip>}
+              <QuestionAction icon="reply" label={[t("查看回复"),reply.title].filter(Boolean).join(" · ")} className="linked-reply" data-reply-id={reply.id} onClick={event=>{
                 event.stopPropagation();
                 openReply(reply,event.currentTarget);
                 jumpToQuestion(note);
-              }}>{t("查看回复")}{reply.title ? ' · ' + reply.title : ''}</button>)}
+              }}/>
+              {reply.title && <span>{reply.title}</span>}
+              </div>;
+            })}
             <div className="note-actions">
-            {copyableQuestions.includes(note) && <label className="question-check" title={t("纳入提问")} onClick={event=>event.stopPropagation()}>
-              <input type="checkbox" aria-label={t("选择疑问") + ": " + note.text} checked={checkedQuestions.has(note.id)}
-                onChange={event=>chooseQuestions(event.target.checked ? [...checkedQuestions, note.id] : [...checkedQuestions].filter(id=>id!==note.id))}/>
+            {copyableQuestions.includes(note) && <label className="question-check" onClick={event=>event.stopPropagation()}>
+              <Tooltip content={t("纳入提问")}><input type="checkbox" aria-label={t("选择疑问") + ": " + note.text} checked={checkedQuestions.has(note.id)}
+                onChange={event=>chooseQuestions(event.target.checked ? [...checkedQuestions, note.id] : [...checkedQuestions].filter(id=>id!==note.id))}/></Tooltip>
             </label>}
-              <button disabled={saving} onClick={e=>{e.stopPropagation();mutate({op:"upsert",annotation:{...note,resolved:!(note as any).resolved}});}}>{t((note as any).resolved?"重新打开":"标为已解决")}</button>
-              <button onClick={e=>{e.stopPropagation();setComposerAnchor(null);setComposer(note);setText(note.text||'');}}>{t("编辑")}</button>
-              <button disabled={saving} onClick={e=>{e.stopPropagation();mutate({op:'delete',id:note.id},()=>{viewer.current?.removeHighlight(note.id);chooseQuestions([...checkedQuestions].filter(id=>id!==note.id));});}}>{t("删除")}</button></div></article>)}
+              <QuestionAction icon={resolved?"retry":"resolve"} label={t(resolved?"重新打开":"标为已解决")} disabled={saving} onClick={e=>{e.stopPropagation();mutate({op:"upsert",annotation:{...note,resolved:!resolved}},()=>showResolved(note.id,false));}}/>
+              <QuestionAction icon="edit" label={t("编辑")} onClick={e=>{e.stopPropagation();setComposerAnchor(null);setComposer(note);setText(note.text||'');}}/>
+              <QuestionAction icon="delete" label={t("删除")} disabled={saving} onClick={e=>{e.stopPropagation();mutate({op:'delete',id:note.id},()=>{viewer.current?.removeHighlight(note.id);chooseQuestions([...checkedQuestions].filter(id=>id!==note.id));});}}/></div></>}</article>})}
             {!notes.length&&!composer&&<p className="empty-notes">{t("选中不懂的文字，点“添加疑问”。批注和阅读进度会自动保存在 OneDrive。")}</p>}</div>
           <div className="copy-panel"><div className="save-status" role="status">{t(saveMessage)}</div>
-            {failed&&<button onClick={()=>mutate(failed.operation,failed.onSuccess)}>{t("重试保存批注")}</button>}
-            <div className="copy-action">
-            <button ref={copyControl} className="primary copy-button" disabled={saving || !checkedNotes.length}
-              hidden={showDetailPicker} aria-expanded={showDetailPicker}
-              onClick={()=>setChoosingDetail(true)}>{t("复制疑问给 ChatGPT")}</button>
-            {showDetailPicker && <fieldset className="answer-detail-picker" aria-label={t("选择回答详略")} onKeyDown={event=>{
-              if (event.key === 'Escape') {
-                event.stopPropagation();
-                closeDetailPicker();
-              }
-            }}>
-              {answerDetailLevels.map(({label},index)=><button key={label} type="button" ref={index===2 ? standardDetail : undefined}
-                disabled={saving} onClick={()=>copyQuestions(index)}>{t(label)}</button>)}
-            </fieldset>}
-            </div>
+            {failed&&<QuestionAction icon="retry" label={t("重试保存批注")} onClick={()=>mutate(failed.operation,failed.onSuccess)}/>}
             <p role="status">{t(copyMessage)}</p>
             {copyText&&<textarea readOnly aria-label={t("手动复制疑问")} value={copyText}/>}</div>
           </div>
@@ -1223,27 +1760,19 @@ export function App() {
               </div>
             </header>
             <div ref={replyScroll} className="reply-reader-scroll">
-              <RenderedMarkdown className="linked-reply-body" markdown={activeReply.body}/>
+              <PreviewMarkdown markdown={activeReply.body}/>
+              {replySource?.documentHash && !!replySource.diagrams?.length &&
+                <DiagramRepairs doc={{...replySource,documentHash:replySource.documentHash}} root={replyScroll} english={language==='en'}/>}
               <div className="linked-reply-actions">
                 {activeReply.sourceId && <a href={'/reader/'+encodeURIComponent(activeReply.sourceId)}>{t("打开完整回复")}</a>}
                 <button type="button" className="panel-action-button" title={t("收起回复")} aria-label={t("收起回复")} onClick={()=>setReplyView('')}><PanelActionIcon action="close"/></button>
               </div>
             </div>
           </section>}
-          {sectionJump && doc && <section className="reply-reader" hidden={!!pdfPreview} aria-labelledby="section-reader-title">
-            <header className="reply-reader-header">
-              <h2 id="section-reader-title">{(sectionJump.parent ?? doc).title}</h2>
-              <div className="reply-reader-header-actions">
-                <button type="button" className="panel-action-button" title={t("关闭阅读窗")} aria-label={t("关闭阅读窗")} onClick={()=>setSectionView(null)}><PanelActionIcon action="close"/></button>
-              </div>
-            </header>
-            <div ref={sectionScroll} className="reply-reader-scroll section-reader-scroll" tabIndex={0} aria-labelledby="section-reader-title">
-              <RenderedMarkdown className="linked-reply-body" markdown={(sectionJump.parent ?? doc).markdown}
-                resolveImage={src=>({kind:'src',src:/^(https?:|data:|blob:)/i.test(src) ? src :
-                  `/api/reader/documents/${encodeURIComponent((sectionJump.parent ?? doc).id)}/asset?path=${encodeURIComponent(src)}`})}/>
-              <div ref={sectionEnd} aria-hidden="true"/>
-            </div>
-          </section>}
+          {sectionJump && doc && <ReadingPane title={(sectionJump.source ?? doc).title} titleId="section-reader-title"
+            english={language==='en'} close={()=>setSectionView(null)} hidden={!!pdfPreview} source={sectionJump.source ?? doc} scrollRef={sectionScroll}>
+            <div ref={sectionEnd} aria-hidden="true"/>
+          </ReadingPane>}
           {pdfPreview && <section className="reply-reader" aria-labelledby="pdf-reader-title">
             <header className="reply-reader-header">
               <h2 id="pdf-reader-title">{pdfPreview.name}</h2>
@@ -1254,35 +1783,55 @@ export function App() {
             </header>
             <PdfPages key={pdfPreview.id} file={pdfPreview} positionKey={pdfPositionKey} t={t}/>
           </section>}
-        {doc && <EquationReader key={doc.id} main={doc} section={sectionJump ? sectionJump.parent ?? doc : undefined} english={language==='en'}
-            reply={activeReply ? {id:activeReply.childDocumentId || activeReply.id,title:activeReply.title || t("回复"),markdown:activeReply.body}:undefined}/>}
+        {doc && <EquationReader key={doc.id+":"+equationGeneration} main={doc} section={sectionJump ? sectionJump.source ?? doc : undefined} english={language==='en'}
+            reply={replySource} capture={equationCapture}
+            initialPreview={paneTransfer ? (equationGeneration === 0 && paneTransfer.kind === 'equation' ? paneTransfer.preview : null) : undefined}
+            onRestoreFailure={()=>setPreviewError('无法恢复右栏预览')}/>}
         </aside>
       </>}
     </div>}
-    {headingTargets.map(target=>{
+    {headingTargets.filter(target=>target.dataset.blockId===currentHeading && container.current).map(target=>{
       const id = target.dataset.blockId!;
       const section = sections.find(({heading})=>heading.id===id);
       if (!section) return null;
       const {heading} = section;
       const {read, total} = sectionProgress.get(id)!;
+      const parent=sections.find(item=>item.heading.id===section.parentId);
+      const parentProgress=parent && sectionProgress.get(parent.heading.id);
+      const parentLabel=parent && (language==='en'?'Mark parent section as read: ':'将上一级整节标为已读：')+parent.heading.content;
       const actions = read === 0 ? [true] : read === total ? [false] : [true,false];
       return createPortal(<span className="heading-actions annotation-exclude" data-pinpoint-ignore="" data-print-hide="">
-        <button type="button" className="heading-question" title={t("对本节添加疑问")}
+        <button type="button" className="heading-question"
           aria-label={`${t("对本节添加疑问")}: ${heading.content}`}
           onPointerDown={event=>event.preventDefault()}
-          onClick={event=>{event.stopPropagation();startSectionComment(section,target);}}>?</button>
-        {actions.map(isRead=>{
+          onClick={event=>{event.stopPropagation();startSectionComment(section,target,event.currentTarget);}}>?</button>
+        {!heatSettings.automatic && actions.map(isRead=>{
           const label = t(isRead ? "标记本节全部已读" : "将本节改回未读");
           return <button key={String(isRead)} type="button" className={isRead ? "heading-read" : "heading-unread"}
-            disabled={!reading.ready} title={label} aria-label={`${label}: ${heading.content}`}
+            disabled={!reading.ready} aria-label={`${label}: ${heading.content}`}
             onPointerDown={event=>event.preventDefault()}
             onClick={event=>{event.stopPropagation(); markSection(id,isRead);}}><ReadingActionIcon isRead={isRead}/></button>;
         })}
-      </span>, target, id);
+        {!heatSettings.automatic && parent && parentProgress && <button className="heading-parent-read" type="button" aria-label={parentLabel}
+          disabled={!reading.ready || parentProgress.read===parentProgress.total}
+          onPointerDown={event=>event.preventDefault()} onClick={event=>{event.stopPropagation();markSection(parent.heading.id,true);}}>
+          <svg aria-hidden="true" width="17" height="16" viewBox="0 0 20 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m1 9 3 3L13 3m-5 7 2 2 9-9"/></svg>
+        </button>}
+      </span>, container.current!, id);
     })}
+    {questionHover && hoveredQuestion && createPortal(<div role="tooltip" className="body-question-tooltip"
+      style={{
+        left:Math.max(8,Math.min(questionHover.x,window.innerWidth-Math.min(320,window.innerWidth-16)-8)),
+        ...(questionHover.y > window.innerHeight/2
+          ? {bottom:window.innerHeight-questionHover.y+12}
+          : {top:questionHover.y+12}),
+      }}>{hoveredQuestion}</div>,document.body)}
     {composerAnchor && questionComposer}
     {currentId&&reading.selected&&!composerAnchor&&<div ref={selectionToolbar} className="reading-toolbar" role="toolbar" aria-label={t("选区操作")} onPointerDown={e=>e.preventDefault()}>
-      <span>{t("已保留选区")}</span><button type="button" title={t("标记已读")} aria-label={t("标记已读")} onClick={()=>{reading.mark(true);hostDraft?.cancel();}}><ReadingActionIcon isRead={true}/></button>
-      <button type="button" title={t("改回未读")} aria-label={t("改回未读")} onClick={()=>{reading.mark(false);hostDraft?.cancel();}}><ReadingActionIcon isRead={false}/></button><button className="primary" onClick={()=>startComment()}>{t("添加疑问")}</button></div>}
+      <span>{t("已保留选区")}</span>{!heatSettings.automatic && <><button type="button" title={t("标记已读")} aria-label={t("标记已读")} onClick={()=>{reading.mark(true);hostDraft?.cancel();}}><ReadingActionIcon isRead={true}/></button>
+      <button type="button" title={t("改回未读")} aria-label={t("改回未读")} onClick={()=>{reading.mark(false);hostDraft?.cancel();}}><ReadingActionIcon isRead={false}/></button></>}<button type="button" title={t("添加疑问")} aria-label={t("添加疑问")} onClick={()=>startComment()}>?</button>
+      <button type="button" title={language==='en'?'Toggle highlight':'添加或移除高亮'} aria-label={language==='en'?'Toggle highlight':'添加或移除高亮'}
+        onClick={()=>{reading.toggleMarker();hostDraft?.cancel();}}>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m5 14 9-10 5 5-9 10-5-5Zm1 2-3 5 5-2"/><path stroke={markerColor} strokeWidth="3" d="M12 21h9"/></svg></button></div>}
   </div>;
 }

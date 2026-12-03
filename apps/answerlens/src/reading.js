@@ -5,7 +5,7 @@
     return [...article.querySelectorAll(selector)].filter(element => {
       const id = element.dataset.blockId;
       if (!/^block-\d{1,8}$/.test(id || "") || seen.has(id) ||
-          element.closest('[hidden], [aria-hidden="true"], .annotation-exclude, [data-print-hide]') ||
+          element.closest('[hidden], [aria-hidden="true"], .annotation-exclude, .diagram-replaced, [data-print-hide]') ||
           element.matches("hr") || element.querySelector("hr") ||
           element.parentElement?.closest(selector)) return false;
       if (!element.textContent.trim() && !element.querySelector("img,svg,canvas")) return false;
@@ -88,13 +88,19 @@
   function unreadRanges(model,read) {
     let unread=[[0,model.textLength]];
     for (const [start,end] of read) unread=applyIntervals(unread,start,end,false);
+    return intervalRanges(model,unread);
+  }
+  function intervalRanges(model,intervals,includeAll=false) {
     const ranges=[],doc=model.block.ownerDocument;
     for (const segment of model.segments) {
-      if (segment.annotated || segment.atom) continue;
-      for (const [start,end] of unread) {
+      if (!includeAll && (segment.annotated || segment.atom)) continue;
+      // Display equations get one background on the outer box.
+      if (segment.atom && segment.node.dataset.mathDisplay === 'true') continue;
+      for (const [start,end] of intervals) {
         const left=Math.max(start,segment.start),right=Math.min(end,segment.end);
         if (left>=right) continue;
         const range=doc.createRange();
+        if(segment.atom){range.selectNode(segment.node);ranges.push(range);continue;}
         range.setStart(segment.node,left-segment.start);
         range.setEnd(segment.node,right-segment.start);
         ranges.push(range);
@@ -103,4 +109,4 @@
     return ranges;
   }
 
-export {eligibleBlocks,blockText,signature,indexBlock,modelsFor,applyIntervals,selectedChanges,unreadRanges};
+export {eligibleBlocks,blockText,signature,indexBlock,modelsFor,applyIntervals,selectedChanges,unreadRanges,intervalRanges};

@@ -79,7 +79,7 @@ describe('AnswerLens native storage',()=>{
     expect(store.register(join(folder,'OneDrive','Plannotator',id,'source.md'))).toBe(id);
     expect(store.list()).toHaveLength(1);
     const original=join(folder,'中文 $(whoami).md');writeFileSync(original,'\\(x_i\\)');
-    const second=store.register(original);expect(second).not.toBe(id);expect(readFileSync(original,'utf8')).toBe('\\(x_i\\)');
+    const second=store.register(original);expect(store.register(original,false,{reuseOriginal:true})).toBe(second);expect(second).not.toBe(id);expect(readFileSync(original,'utf8')).toBe('\\(x_i\\)');
   });
   test('legacy folders, import destinations and interrupted library changes recover',()=>{
     const {root,state,store,id} = fixture();
@@ -144,6 +144,18 @@ describe('AnswerLens native storage',()=>{
     writeFileSync(join(root,id,'source.md'),'# Updated source');
     expect(store.list()[0]?.readPercent).toBe(0);
   });
+  test('archived notation blocks do not dilute library reading progress',()=>{
+    const {store,root,id}=fixture();
+    writeFileSync(join(root,id,'source.md'),'# Body\n\n### Notation Table\n| Symbol | Meaning |\n| --- | --- |\n| x | value |');
+    const doc=store.document(id);
+    expect(doc.markdown).toBe('# Body');
+    expect(doc.notation).toContain('value');
+    const body=descriptor('block-0'), table=descriptor('block-2');
+    store.progress(id,{op:'load',documentHash:doc.documentHash,descriptors:[body,table]});
+    store.progress(id,{op:'mark',documentHash:doc.documentHash,isRead:true,changes:[{...body,start:0,end:20}]});
+    store.progress(id,{op:'load',documentHash:doc.documentHash,descriptors:[body]});
+    expect(store.list()[0]?.readPercent).toBe(100);
+  });
   test('normalizer retains code, repairs escaped math, and is idempotent',()=>{
     const value='## **标题**\n\n\\\\[ \\sum\\_{i} x_i \\\\]\n\n`\\(literal\\)`\n```tex\n\\[literal\\]\n```\n';
     const normalized=normalizeMarkdown(value);
@@ -194,6 +206,8 @@ describe('AnswerLens native storage',()=>{
     expect((await fetch(base+'/api/reader/health').then(r=>r.json())).service).toBe('answerlens');
     expect((await fetch(base+`/api/reader/documents/${id}`)).status).toBe(403);
     const headers={'X-AnswerLens-Key':'test-local-key'};
+    expect((await fetch(base+'/api/reader/keepalive')).status).toBe(403);
+    expect((await fetch(base+'/api/reader/keepalive',{headers})).status).toBe(204);
     const doc=await fetch(base+`/api/reader/documents/${id}`,{headers}).then(r=>r.json());expect(doc.id).toBe(id);
     expect((await fetch(base+'/api/reader/documents',{headers:{...headers,Origin:'https://example.com'}})).status).toBe(403);
     expect((await fetch(base+'/api/plan',{headers})).status).toBe(404);

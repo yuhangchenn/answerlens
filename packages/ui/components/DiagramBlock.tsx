@@ -113,6 +113,7 @@ export interface DiagramBlockProps {
   /** A comment composed on a part becomes an annotation on the document. */
   onAddAnnotation?: (annotation: Annotation) => void;
   readOnly?: boolean;
+  inlineZoomActions?: React.ReactNode;
   /** The block's restore verdict after every render: its own comments as
    * `attempted`, the ones whose part is gone as `unanchored`, so the host's
    * panel shows the same "Unanchored" chip a text comment gets. */
@@ -148,6 +149,7 @@ export const DiagramBlock: React.FC<DiagramBlockProps & { kind: DiagramKind }> =
   onSelectAnnotation,
   onAddAnnotation,
   readOnly = false,
+  inlineZoomActions,
   onRestoreReport,
   onAskAI,
   askAISourcePath,
@@ -490,6 +492,7 @@ export const DiagramBlock: React.FC<DiagramBlockProps & { kind: DiagramKind }> =
               wheelZoom="modifier"
               fitAtMostNaturalSize
               controlsReserve={controlsReserve}
+              zoomActions={inlineZoomActions}
               onAskAI={handleAskAI}
               onResolutionChange={setResolution}
               onRenderState={setRenderState}

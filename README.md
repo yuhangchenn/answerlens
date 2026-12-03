@@ -91,7 +91,9 @@ Once configured, the everyday workflow is simply: **Copy an AI answer → press 
 
 #### Manual installation
 
-The current prebuilt release targets Apple silicon Macs (arm64). Download the [latest release](https://github.com/yuhangchenn/answerlens/releases/latest). For v0.3.1, extract the downloaded archive in Terminal and launch the library:
+For the macOS app, download the latest DMG from GitHub Releases and drag AnswerLens into Applications. The app requires macOS 15 or later and uses an ad-hoc signature without Apple notarization.
+
+The current prebuilt release targets Apple silicon Macs (arm64). Download the [v0.3.1 command-line release](https://github.com/yuhangchenn/answerlens/releases/tag/v0.3.1). For the CLI, extract the downloaded archive in Terminal and launch the library:
 
 ```sh
 tar -xzf answerlens-v0.3.1-macos-arm64.tar.gz
@@ -255,6 +257,8 @@ https://github.com/yuhangchenn/answerlens
 配置完成后，日常使用只需：**复制 AI 回答 → 按下快捷键 → 开始阅读。**
 
 #### 手动安装
+
+macOS App 可从 GitHub Releases 下载最新版 DMG，将 AnswerLens 拖入「应用程序」。App 要求 macOS 15 或以上，使用临时签名，未通过 Apple 公证。
 
 目前提供 Apple silicon（arm64）Mac 的预编译版本。前往 [Releases](https://github.com/yuhangchenn/answerlens/releases/latest) 下载。以 v0.3.1 为例，在终端中进入下载文件所在目录，解压并启动：
 

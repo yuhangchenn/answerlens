@@ -38,7 +38,7 @@ export function ReplyImport({t, doc, documents, questions, onSaved, onClose}: Pr
     setStatus('正在载入回复…');
     try {
       const source = await api('/documents/' + encodeURIComponent(nextSourceId));
-      matchReplies(source.markdown);
+      matchReplies(source.notation ? source.markdown+'\n\n### Notation Table\n'+source.notation : source.markdown);
     } catch (error) {
       setStatus((error as Error).message);
     } finally {

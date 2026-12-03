@@ -14,14 +14,14 @@ export function runtimeKey(store: ReaderStore) {
   const key=randomBytes(32).toString('hex');atomicJson(file,{key});chmodSync(file,0o600);return key;
 }
 const equal=(a:string,b:string)=>{const left=Buffer.from(a),right=Buffer.from(b);return left.length===right.length && timingSafeEqual(left,right);};
-export function createReaderServer(options:{store:ReaderStore;html:string;port?:number;key?:string;idleMs?:number}) {
+export function createReaderServer(options:{store:ReaderStore;html:string;port?:number;key?:string;idleMs?:number;desktop?:boolean}) {
   const store=options.store,key=options.key || runtimeKey(store);let lastUse=Date.now();
   const json=(value:unknown,status=200)=>Response.json(value,{status,headers:{'Cache-Control':'no-store'}});
   const server=Bun.serve({hostname:'127.0.0.1',port:options.port??18731,maxRequestBodySize:8*1024*1024,
     async fetch(req) {
       const url=new URL(req.url),host=req.headers.get('host');
       if (![ `127.0.0.1:${server.port}`, `localhost:${server.port}` ].includes(host || '')) return json({error:'不支持的主机'},403);
-      if (url.pathname==='/api/reader/health') return json({service:'answerlens',version});
+      if (url.pathname==='/api/reader/health') return json({service:options.desktop?'answerlens-test':'answerlens',version});
       if ((url.pathname==='/' || /^\/reader\/[\w.-]+$/.test(url.pathname)) && req.method==='GET') {
         return new Response(options.html.replaceAll('__ANSWERLENS_TOKEN__',key),{headers:{'Content-Type':'text/html; charset=utf-8',
           'Cache-Control':'no-store','Set-Cookie':`AnswerLensSession=${key}; HttpOnly; SameSite=Strict; Path=/`,
@@ -36,17 +36,20 @@ export function createReaderServer(options:{store:ReaderStore;html:string;port?:
       if (assetRequest && req.headers.get('sec-fetch-site') && req.headers.get('sec-fetch-site')!=='same-origin') return json({error:'仅接受同源图片'},403);
       lastUse=Date.now();
       try {
+        if (url.pathname==='/api/reader/keepalive' && req.method==='GET') return new Response(null,{status:204});
         if (url.pathname==='/api/reader/documents' && req.method==='GET') return json(store.library());
         if (url.pathname==='/api/reader/library/folders' && req.method==='POST') return json(store.manageFolder({op:'create',...await req.json()}));
         if (url.pathname==='/api/reader/library/documents' && req.method==='POST') return json(store.manageDocuments(await req.json()));
         if (url.pathname==='/api/reader/register' && req.method==='POST') {
           const body=await req.json();
           if (!body || typeof body.input!=='string' || !['text','file'].includes(body.kind)) throw new ReaderError(400,'导入数据无效');
-          return json({id:store.register(body.input,body.kind==='text',body)});
+          return json({id:store.register(body.input,body.kind==='text', {...body, reuseOriginal: options.desktop})});
         }
-        const match=/^\/api\/reader\/documents\/([^/]+)(?:\/(annotations|progress|asset|graph|replies|library|opened))?$/.exec(url.pathname);
+        const match=/^\/api\/reader\/documents\/([^/]+)(?:\/(annotations|progress|asset|diagram|equations|graph|replies|library|opened))?$/.exec(url.pathname);
         if (match) {
           const id=decodeURIComponent(match[1]),kind=match[2];
+          if(kind==='diagram' && req.method==='POST')return json(store.repairDiagram(id,await req.json()));
+          if (kind==='equations' && req.method==='GET') return json(store.equationSources(id));
           if (kind==='graph' && req.method==='GET') return json(store.graph(id));
           if (!kind && req.method==='GET') return json(store.document(id));
           if (kind==='opened' && req.method==='POST') {store.recordOpen(id);return json({ok:true});}
