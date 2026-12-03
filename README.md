@@ -102,7 +102,7 @@ Choose manual progress tracking when checking a derivation step by step, or auto
 
 ### Make AI answers easier to read
 
-AnswerLens works with ordinary Markdown, but a few output conventions make technical explanations much easier to navigate. You can add the following to your AI's custom instructions:
+AnswerLens imports plain text or Markdown from any AI that lets you copy its answer as text. Check that copied formulas retain their LaTeX source. Use `$` for inline math and `$$` for display math. Import also converts `\(\)` and `\[\]`. You can add the following to your AI's custom instructions:
 
 ```text
 Write mathematical explanations in Markdown and LaTeX.
@@ -117,19 +117,22 @@ At the end of each mathematical answer, include:
 
 | Symbol | Meaning |
 | --- | --- |
+| $\lambda$ | Risk parameter |
 
 List the important symbols in order of first appearance, one
 symbol per row. Use LaTeX for the symbols. Omit the table if
 there is no mathematical notation.
 ```
 
-**Equation references.** Click a recognized reference to preview its defining equation in the right pane. AnswerLens looks in the current document and eligible related documents: ancestors, earlier linked chapters, and their follow-up replies. If multiple formulas match in the selected search scope, choose the intended source. Use unique labels to avoid ambiguity.
+**Equation references.** AnswerLens looks up `Eq. (3.1)` by the number in `\tag{3.1}`. For example, put `x=1 \tag{3.1}` between two lines containing `$$`. Without a matching label, the formula can still render and the reference stays plain text. Click a recognized reference to preview its defining equation in the right pane. AnswerLens looks in the current document and eligible related documents: ancestors, earlier linked chapters, and their follow-up replies. If multiple formulas match in the selected search scope, choose the intended source. Use unique labels to avoid ambiguity.
 
-**Notation table.** A correctly formatted `Notation Table` (or `符号表`) at the end of a document is extracted into a dedicated reference pane. Search the Symbol column using LaTeX source, such as `\lambda` or `\mathbb{E}`. Switch between the notation table and the relationship graph as needed.
+**Notation table.** Use exactly two columns, `Symbol` and `Meaning` or `符号` and `含义`, with at least one data row. Tables that fail extraction stay in the document. A correctly formatted `Notation Table` (or `符号表`) at the end of a document is extracted into a dedicated reference pane. Search the Symbol column using LaTeX source, such as `\lambda` or `\mathbb{E}`. Switch between the notation table and the relationship graph as needed.
 
 **Mermaid diagrams.** If a recognized ChatGPT Mermaid import contains broken diagram text, paste the original Mermaid source, preview it, and save the repair. The original content remains recoverable.
 
-These conventions are optional. They improve navigation without requiring a particular AI API or changing the model you use.
+**Matching imported replies.** Exported questions carry an ID marker. Ask the AI to start each reply with `## [AL:document-id:question-id] Short title`, copying the actual marker from the prompt exactly once. Use level-three or deeper headings inside each reply and paste the Markdown without an outer code fence. Headings such as `## Question 1` can still identify reply sections. Only a unique marker for a question in the current document links automatically. Assign missing, repeated, or unknown markers manually in the import preview.
+
+To check another AI, first import a sample containing a formula, then export two questions and verify that their markers survive in the pasted reply. The workflow requires no AI API.
 
 ### Local data and privacy
 
@@ -324,7 +327,7 @@ Markovian noise 下的随机逼近
 
 ### 让 AI 输出更适合深度阅读
 
-AnswerLens 可以直接阅读普通 Markdown。如果你经常阅读数学或技术内容，建议在 AI 的自定义指令中加入以下约定：
+只要 AI 的回答能复制为文本，AnswerLens 就可以导入纯文本或 Markdown。请确认复制后的公式保留 LaTeX 源码。行内公式使用 `$`，独立公式使用 `$$`，导入时也会转换 `\(\)` 和 `\[\]`。如果你经常阅读数学或技术内容，建议在 AI 的自定义指令中加入以下约定：
 
 ```text
 使用 Markdown 和 LaTeX 撰写数学解释。
@@ -339,18 +342,21 @@ AnswerLens 可以直接阅读普通 Markdown。如果你经常阅读数学或技
 
 | Symbol | Meaning |
 | --- | --- |
+| $\lambda$ | 风险参数 |
 
 按首次出现的顺序列出重要符号，每行一个符号，
 使用 LaTeX 书写。没有数学符号时省略符号表。
 ```
 
-**公式查阅。** 点击可识别的公式引用，在右栏查看对应公式及原始上下文。查找范围包括当前文档、父级文档、此前关联章节及其追问回复；当选定的查找范围内存在多个候选公式时，可以选择来源。建议尽量使用唯一编号。
+**公式查阅。** AnswerLens 通过编号将「公式（3.1）」与带 `\tag{3.1}` 的独立公式匹配。例如，将 `x=1 \tag{3.1}` 放在各自占一行的两个 `$$` 之间。找不到对应编号时，公式仍可渲染，引用保留为普通文字。点击可识别的公式引用，在右栏查看对应公式及原始上下文。查找范围包括当前文档、父级文档、此前关联章节及其追问回复；当选定的查找范围内存在多个候选公式时，可以选择来源。建议尽量使用唯一编号。
 
-**符号表。** 文档末尾符合格式的 `Notation Table` 或 `符号表` 会被提取至独立参考栏。可以直接搜索 `\lambda`、`\mathbb{E}` 等 LaTeX 源码，并在符号表与关系图谱之间切换。
+**符号表。** 表格必须有且只有两列，表头为 `Symbol` 和 `Meaning` 或 `符号` 和 `含义`，且至少有一行数据。提取失败时，表格保留在正文。文档末尾符合格式的 `Notation Table` 或 `符号表` 会被提取至独立参考栏。可以直接搜索 `\lambda`、`\mathbb{E}` 等 LaTeX 源码，并在符号表与关系图谱之间切换。
 
 **Mermaid 图表。** 如果从 ChatGPT 导入的可识别 Mermaid 图表出现乱码，可以粘贴原始 Mermaid 源码、预览并保存修复，也可以恢复原始内容。
 
-这些约定都是可选的，无需更换 AI 模型，也无需配置 API。
+**回复自动关联。** 导出的每道问题都带有一个标记。让 AI 用 `## [AL:文档ID:问题ID] 简短标题` 开始每道回答，每题原样复制一次 Prompt 中的真实标记。题内用三级或更深的标题，粘贴时去掉包住整篇回复的代码围栏。`## 问题 1` 等标题也可用于识别回复段。只有标记对应当前文档中的问题且只出现一次时才自动关联。标记缺失、重复或无法识别时，可在导入预览中手动选择问题。
+
+验证其他 AI 时，先导入一条带公式的回答，再导出两道问题，检查粘贴回来的回复是否保留各自的标记。整个流程无需配置 AI API。
 
 ### 本地数据与隐私
 
