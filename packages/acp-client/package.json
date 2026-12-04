@@ -17,6 +17,6 @@
     "*.ts"
   ],
   "dependencies": {
-    "@agentclientprotocol/sdk": "1.9.0"
+    "@agentclientprotocol/sdk": "2.9.1"
   }
 }
