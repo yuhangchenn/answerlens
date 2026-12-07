@@ -1,26 +1,32 @@
+import {extractMermaidSource} from '../shared/mermaidSource';
+
 /** Compatibility with the clipboard Markdown normalizer used before AnswerLens. */
 export function normalizeMarkdown(text: string): string {
+  function mathBody(escape: string, body: string) {
+    return (escape.length === 2 ? body.replace(/\\([\\_*`])/g, '$1') : body).trim();
+  }
   function plain(value: string) {
-    for (const [pattern, display] of [[/(?<!\\)(\\{1,2})\[([\s\S]*?)\1\]/g, true],
-                                    [/(?<!\\)(\\{1,2})\(([\s\S]*?)\1\)/g, false]] as const) {
-      value = value.replace(pattern, (all, escape: string, body: string) => {
-        if (!body.trim()) return all;
-        if (escape.length === 2) body = body.replace(/\\([\\_*`])/g, '$1');
-        return display ? '$$\n' + body.trim() + '\n$$' : '$' + body.trim() + '$';
-      });
-    }
-    return value;
+    return value.replace(/(?<!\\)(\\{1,2})\(([\s\S]*?)(?<!\\)\1\)/g, (all, escape: string, body: string) => {
+      if (!body.trim()) return all;
+      return '$' + mathBody(escape, body) + '$';
+    });
   }
   function prose(value: string) {
-    const code = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g;
+    // Consume display math as a whole so inline delimiters cannot match inside it or across it.
+    const protectedSpan = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|(?<!\\)\$\$[\s\S]*?(?<!\\)\$\$|(?<!\\)(\\{1,2})\[([\s\S]*?)(?<!\\)\2\]/g;
     let output = '', at = 0;
-    for (const match of value.matchAll(code)) {
-      output += plain(value.slice(at, match.index)) + match[0]; at = match.index! + match[0].length;
+    for (const match of value.matchAll(protectedSpan)) {
+      const [span, code, escape, body] = match;
+      output += plain(value.slice(at, match.index));
+      const display = escape && body.trim() ? '$$\n' + mathBody(escape, body) + '\n$$' : span;
+      // Markdown can escape literal parentheses. Inside display TeX they are plain characters.
+      output += code ? display : display.replace(/(?<!\\)\\([()])/g, '$1');
+      at = match.index! + span.length;
     }
     return output + plain(value.slice(at));
   }
   let result = '', pending = '', fence = '';
-  for (let line of text.replace(/^\uFEFF/, '').match(/[^\n]*\n|[^\n]+$/g) || []) {
+  for (let line of extractMermaidSource(text.replace(/^\uFEFF/, '')).match(/[^\n]*\n|[^\n]+$/g) || []) {
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.replace(/[\r\n]+$/, ''));
     if (fence) {
       result += line;

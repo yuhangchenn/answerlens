@@ -7,8 +7,10 @@ export type LibraryDocument = {id: string; title: string; createdAt?:string; las
 export type LibraryFolder = {id: string; name: string; parentId?:string|null; order?:number};
 export type LibraryData = {documents: LibraryDocument[]; folders: LibraryFolder[]};
 
-export function LibraryList({t, documents, folders, currentId, currentReadPercent, onChange, desktop, sequenceDocuments = documents}: LibraryData & {
+export function LibraryList({t, documents, folders, currentId, currentReadPercent, onChange, desktop, onPreviewDrag, onPreviewDragEnd, sequenceDocuments = documents}: LibraryData & {
   sequenceDocuments?: LibraryDocument[];
+  onPreviewDrag?: (event: React.DragEvent<HTMLAnchorElement>, id: string) => void;
+  onPreviewDragEnd?: () => void;
   desktop?: {selected:string[]; select:(id:string,range:boolean)=>void; archived:boolean};
   t: Translate; currentId: string; currentReadPercent?: number; onChange: (data: LibraryData) => void;
 }) {
@@ -94,7 +96,11 @@ export function LibraryList({t, documents, folders, currentId, currentReadPercen
               onKeyDown={event=>{if(event.key==='Escape' && !busy){event.preventDefault();setMenu('');setRenameTitle(null);menuTrigger.current?.focus();}}}/>
             {counts}
           </form> : <a className={itemClass}
-            draggable={!!desktop} onDragStart={event=>{
+            draggable={!!desktop || !!onPreviewDrag} onDragEnd={onPreviewDragEnd} onDragStart={event=>{
+              if (!desktop) {
+                onPreviewDrag?.(event,item.id);
+                return;
+              }
               const ids = desktop?.selected.includes(item.id) ? desktop.selected : [item.id];
               event.dataTransfer.setData('application/x-answerlens-documents',JSON.stringify(ids));
               event.dataTransfer.effectAllowed='move';

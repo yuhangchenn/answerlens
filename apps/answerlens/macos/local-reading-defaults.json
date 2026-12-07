@@ -1,0 +1,20 @@
+{
+  "answerlens-accent": "mint-green",
+  "answerlens-center-reading-cursor": "1",
+  "answerlens-contents-open": "true",
+  "answerlens-detail-enabled": "false",
+  "answerlens-detail-level": "2",
+  "answerlens-language": "en",
+  "answerlens-marker-color": "#c3b732",
+  "answerlens-notes-width": "418",
+  "answerlens-outline-width": "376",
+  "answerlens-read-follows-theme": "0",
+  "answerlens-reading-cursor-color": "#a96fbe",
+  "answerlens-reading-cursor-inset": "28",
+  "answerlens-reading-heat-settings": "{\"automatic\":true,\"top\":30,\"bottom\":70,\"seconds\":180}",
+  "answerlens-reading-shortcuts": "{\"advance\":\"j\",\"previous\":\"k\",\"toggle\":\"l\",\"nextUnread\":\"n\",\"markEarlier\":\"shift+r\"}",
+  "answerlens-reference-height": "61",
+  "answerlens-theme": "dark",
+  "answerlens-unread-follows-theme": "0",
+  "answerlens-prompt-language": "en"
+}

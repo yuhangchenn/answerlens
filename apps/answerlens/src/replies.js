@@ -1,9 +1,11 @@
+import {extractMermaidSource} from '../shared/mermaidSource';
+
 export function replyMarker(documentId, questionId) {
   return `[AL:${encodeURIComponent(documentId)}:${encodeURIComponent(questionId)}]`;
 }
 
 export function splitReplies(markdown, documentId, questionIds) {
-  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  const lines = extractMermaidSource(markdown.replace(/^\uFEFF/, '')).replace(/\r\n/g, '\n').split('\n');
   const headings = [];
   let fence;
   for (const [index, line] of lines.entries()) {

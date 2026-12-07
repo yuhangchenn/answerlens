@@ -1,3 +1,5 @@
+import {extractMermaidSource} from '../shared/mermaidSource';
+import {extractNotation} from './notation';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, lstatSync, writeFileSync, unlinkSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve, dirname, basename, extname, relative, sep } from 'node:path';
@@ -9,7 +11,7 @@ export class ReaderError extends Error { constructor(public status: number, mess
 export type Descriptor = { blockId: string; textHash: string; textLength: number };
 export type RangeChange = Descriptor & { start: number; end: number };
 type BlockProgress = { textHash: string; textLength: number; readRanges: number[][] };
-export type Progress = { version: 2; documentHash: string; blocks: Record<string, BlockProgress>; legacyReadBlocks: string[]; updatedAt: string };
+export type Progress = { bodyBlockIds?:string[]; version: 2; documentHash: string; blocks: Record<string, BlockProgress>; legacyReadBlocks: string[]; updatedAt: string };
 const hashPattern = /^[a-f0-9]{64}$/;
 const blockPattern = /^block-\d{1,8}$/;
 
@@ -88,10 +90,10 @@ export class ReaderStore {
     const folder = join(this.stateRoot, 'backups'); mkdirSync(folder, { recursive: true, mode: 0o700 });
     atomicJson(join(folder, id + '-' + kind + '-' + Date.now() + '-' + randomUUID().slice(0,8) + '.json'), value);
   }
-  register(input: string, clipboard = false, options: {folderId?: unknown; title?: unknown; previousDocumentId?: unknown} = {}): string {
+  register(input: string, clipboard = false, options: {folderId?: unknown; title?: unknown; previousDocumentId?: unknown; reuseOriginal?: boolean} = {}): string {
     return this.withIndex(()=>this.registerIndexed(input,clipboard,options));
   }
-  private registerIndexed(input: string, clipboard: boolean, options: {folderId?: unknown; title?: unknown; previousDocumentId?: unknown}): string {
+  private registerIndexed(input: string, clipboard: boolean, options: {folderId?: unknown; title?: unknown; previousDocumentId?: unknown; reuseOriginal?: boolean}): string {
     let source = '', title = '剪贴板回答', originalPath: string | null = null;
     if (clipboard) source = input;
     else {
@@ -131,13 +133,25 @@ export class ReaderStore {
       : options.folderId ?? null;
     if (folderId !== null && !this.folders().some(folder=>folder.id===folderId)) throw new ReaderError(400,'文件夹不存在');
     const customTitle = options.title === undefined || options.title === '' ? undefined : this.validTitle(options.title);
+    const extracted=extractNotation(normalizeMarkdown(source));
+    if (options.reuseOriginal && originalPath && options.folderId === undefined && options.title === undefined) {
+      for (const [id, metadata] of this.archiveIndex().documentsById) {
+        if (metadata.kind === 'reply' || metadata.originalPath !== originalPath) continue;
+        try {
+          if (this.source(id).markdown === extracted.markdown &&
+              JSON.stringify(metadata.notation ?? []) === JSON.stringify(extracted.notation ?? [])) return id;
+        } catch (error) {
+          if (!(error instanceof ReaderError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      }
+    }
     const id = new Date().toISOString().replace(/[:.]/g, '-').slice(0,19) + '_' + randomUUID().slice(0,8);
     const stage = join(this.root,'.stage-'+randomUUID());
     mkdirSync(stage,{mode:0o700});
     try {
-      writeFileSync(join(stage,'source.md'), normalizeMarkdown(source), {mode:0o600});
+      writeFileSync(join(stage,'source.md'), extracted.markdown, {mode:0o600});
       atomicJson(join(stage,'document.json'), {
-        version:1,title,customTitle,folderId,originalPath,previousDocumentId,createdAt:new Date().toISOString(),
+        version:1,notation:extracted.notation,title,customTitle,folderId,originalPath,previousDocumentId,createdAt:new Date().toISOString(),
       });
       renameSync(stage,join(this.root,id));
     } finally {rmSync(stage,{recursive:true,force:true});}
@@ -234,6 +248,13 @@ export class ReaderStore {
         if (prior && (prior.textHash !== item.textHash || prior.textLength !== item.textLength)) throw new ReaderError(409,'渲染内容已变化，请重新打开文档');
       }
     }
+    if (data.op === 'load' && data.documentHash === documentHash && Array.isArray(data.descriptors)) {
+      const bodyBlockIds=descriptions.map((item:Descriptor)=>item.blockId);
+      if(JSON.stringify(bodyBlockIds)!==JSON.stringify(saved.bodyBlockIds)){
+        saved.bodyBlockIds=bodyBlockIds;
+        changed=true;
+      }
+    }
     const legacy = new Set<string>(saved.legacyReadBlocks);
     for (const item of descriptions) {
       const prior = saved.blocks[item.blockId];
@@ -316,18 +337,19 @@ export class ReaderStore {
     for (const reply of stored) {
       if (typeof reply.body !== 'string') continue;
       const child = 'reply-' + sha(JSON.stringify([id,reply.id]));
+      const extracted=extractNotation(reply.body);
       const target = join(this.root,child);
       if (!existsSync(target)) {
         const stage = join(this.root,'.stage-'+randomUUID());
         mkdirSync(stage,{mode:0o700});
-        writeFileSync(join(stage,'source.md'),reply.body,{mode:0o600});
-        atomicJson(join(stage,'document.json'),{version:1,kind:'reply',title:reply.title,
+        writeFileSync(join(stage,'source.md'),extracted.markdown,{mode:0o600});
+        atomicJson(join(stage,'document.json'),{version:1,kind:'reply',notation:extracted.notation,title:reply.title,
           rootId:this.json(folder,'document.json')?.rootId ?? id,parentDocumentId:id,
           parentQuestionId:reply.questionId,replyId:reply.id,sourceId:reply.sourceId});
         renameSync(stage,target);
         if (this.index) this.updateIndex(child,this.json(target,'document.json'));
       }
-      if (this.source(child).markdown !== reply.body) throw new ReaderError(409,'回复正文不一致');
+      if (extractNotation(this.source(child).markdown).markdown !== extracted.markdown) throw new ReaderError(409,'回复正文不一致');
     }
     const refs = this.children(id).map(child => ({id:child.replyId,questionId:child.parentQuestionId,
       title:child.title,childDocumentId:child.childDocumentId,sourceId:child.sourceId}));
@@ -336,7 +358,11 @@ export class ReaderStore {
     if (stored.some(reply=>!byId.has(reply.id))) throw new ReaderError(409,'关联回复尚未同步');
     const ordered=[...refs.filter(ref=>!storedIds.has(ref.id)),...stored.map(reply=>byId.get(reply.id)!)];
     if (JSON.stringify(stored)!==JSON.stringify(ordered)) atomicJson(join(folder,'question-replies.json'),ordered);
-    return ordered.map(ref=>({...ref,descendantCount:this.descendants(ref.childDocumentId).length,body:this.source(ref.childDocumentId).markdown}));
+    return ordered.map(ref=>{
+      const {folder,markdown,documentHash}=this.source(ref.childDocumentId);
+      const body=extractNotation(extractMermaidSource(markdown)).markdown;
+      return {...ref,title:this.documentTitle({kind:'reply',title:ref.title},body),descendantCount:this.descendants(ref.childDocumentId).length,body,documentHash,diagrams:this.previewDiagrams(folder,body)};
+    });
   }
   private descendants(id:string):string[] {
     const {childrenById}=this.archiveIndex();
@@ -378,7 +404,7 @@ export class ReaderStore {
         if (data.sourceId && !existing.sourceId) existing.sourceId = data.sourceId;
         continue;
       }
-      const reply={id:key,questionId:item.questionId,title:item.title,body,sourceId:data.sourceId};
+      const reply={id:key,questionId:item.questionId,title:this.documentTitle({kind:'reply',title:item.title.trim()},body),body,sourceId:data.sourceId};
       stored.push(reply);
       byId.set(key,reply);
     }
@@ -386,6 +412,83 @@ export class ReaderStore {
     return {replies: this.readReplies(id)};
   }
 
+  equationSources(id:string) {
+    return this.withIndex(()=>{
+      const {documentsById}=this.archiveIndex();
+      if(!documentsById.has(id))throw new ReaderError(404,'文档不存在');
+      const eligible=new Set<string>(), path=new Set([id]);
+      let chapter=id;
+      while(true){
+        const parent=documentsById.get(chapter)?.parentDocumentId;
+        if(!parent || !documentsById.has(parent) || path.has(parent))break;
+        path.add(parent);eligible.add(parent);chapter=parent;
+      }
+      while(true){
+        const previous=this.sequenceIds(chapter).previousId;
+        if(!previous || path.has(previous))break;
+        path.add(previous);eligible.add(previous);
+        for(const child of this.descendants(previous))eligible.add(child);
+        chapter=previous;
+      }
+      eligible.delete(id);
+      const matches:{id:string;title:string;number:string;index:number;preview:string}[]=[];
+      for(const candidate of eligible){
+        const markdown=this.source(candidate).markdown;
+        let fence='';
+        const prose=markdown.split('\n').map(line=>{
+          const m=/^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+          if(m && !fence){fence=m[1];return '';}
+          if(fence){if(m && m[1][0]===fence[0] && m[1].length>=fence.length && !m[2].trim())fence='';return '';}
+          return line;
+        }).join('\n').replace(/(`+)[\s\S]*?\1/g,'');
+        const title=this.documentTitle(documentsById.get(candidate),markdown);
+        const root=documentsById.get(candidate)?.rootId;
+        const label=root && root!==candidate && documentsById.has(root)
+          ? this.documentTitle(documentsById.get(root),this.source(root).markdown)+' › '+title : title;
+        const counts=new Map<string,number>();
+        for(const formula of prose.matchAll(/\$\$([\s\S]*?)\$\$/g)){
+          const number=/\\tag\{((?:[a-z]{1,2}\.)?\d+(?:\.\d+)*[a-z]?)\}/i.exec(formula[1])?.[1];
+          if(!number)continue;
+          const index=counts.get(number)??0;
+          counts.set(number,index+1);
+          matches.push({id:candidate,title:label,number,index,preview:formula[1].trim().slice(0,100)});
+        }
+      }
+      return matches;
+    });
+  }
+  private diagramLines(markdown:string) {
+    const found:{line:number;fingerprint:string}[]=[];
+    let fence='';
+    markdown.split(/\r?\n/).forEach((text,index)=>{
+      const mark=/^ {0,3}(`{3,}|~{3,})(.*)$/.exec(text);
+      if(mark){
+        if(!fence)fence=mark[1];
+        else if(mark[1][0]===fence[0] && mark[1].length>=fence.length && !mark[2].trim())fence='';
+      }else if(!fence && /^\s*\\?#chatgpt-mermaid-/i.test(text) && text.includes('font-family:') && text.includes('@keyframes')){
+        found.push({line:index+1,fingerprint:sha(text)});
+      }
+    });
+    return found;
+  }
+  private previewDiagrams(folder:string,markdown:string) {
+    const diagrams=this.diagramLines(markdown);
+    if (!diagrams.length) return [];
+    const repairs=this.json(folder,'diagram-repairs.json') ?? {};
+    return diagrams.map(diagram=>({...diagram,code:repairs[diagram.line+'-'+diagram.fingerprint] ?? null}));
+  }
+  repairDiagram(id:string,data:any){
+    const {folder,markdown,documentHash}=this.source(id,data.documentHash);
+    if(data.documentHash!==documentHash || !this.diagramLines(markdown).some(d=>d.line===data.line && d.fingerprint===data.fingerprint))
+      throw new ReaderError(409,'图表原文已改变');
+    if(data.code!==null && (typeof data.code!=='string' || !data.code.trim() || data.code.length>100000))
+      throw new ReaderError(400,'图表源码无效');
+    const path=join(folder,'diagram-repairs.json'), repairs=this.json(folder,'diagram-repairs.json') ?? {};
+    const key=data.line+'-'+data.fingerprint;
+    if(data.code===null)delete repairs[key];else repairs[key]=data.code;
+    atomicJson(path,repairs);
+    return {ok:true};
+  }
   graph(id:string) {
     return this.withIndex(()=>{
       const index=this.archiveIndex();
@@ -415,14 +518,22 @@ export class ReaderStore {
   private documentIndexed(id:string) {
     const {folder,markdown,documentHash} = this.source(id);
     const metadata = this.json(folder,'document.json');
-    return { id,markdown,documentHash,title:this.documentTitle(metadata,markdown),
+    const extracted=extractNotation(extractMermaidSource(markdown));
+    const diagrams=this.previewDiagrams(folder,extracted.markdown);
+    return { id,diagrams,markdown:extracted.markdown,notation:metadata?.notation ?? extracted.notation,documentHash,title:this.documentTitle(metadata,markdown),
       ancestors:this.ancestors(id),sequence:this.sequence(id),annotations:this.annotations(id).snapshot,progress:this.progress(id),replies:this.readReplies(id) };
   }
-  private documentTitle(metadata: {title?: string; customTitle?: string} | null, markdown: string) {
+  private documentTitle(metadata: {title?: string; customTitle?: string; kind?: string} | null, markdown: string) {
     if (metadata?.customTitle) return metadata.customTitle;
     const title = metadata?.title;
     if (title && title !== 'source.md' && title !== '剪贴板回答') return title;
-    return /^#{1,6}\s+(.+)$/m.exec(markdown)?.[1]?.replace(/^\*\*|\*\*$/g,'') || '阅读回答';
+    const heading = /^#{1,6}\s+(.+)$/m.exec(markdown)?.[1]?.replace(/^\*\*|\*\*$/g,'');
+    if (metadata?.kind !== 'reply') return heading || '阅读回答';
+    const firstLine = markdown.trimStart().split(/\r?\n/,1)[0];
+    const excerpt = /^(?:```|~~~|\$\$)/.test(firstLine) ? '' : firstLine.replace(/[*_`]/g,'').trim();
+    const label = heading || excerpt;
+    const characters = Array.from(label);
+    return characters.length > 80 ? characters.slice(0,80).join('') + '…' : label || '阅读回答';
   }
   private sequenceRoot(id:string) {
     this.managedFolder(id);
@@ -528,6 +639,49 @@ export class ReaderStore {
   library() {
     this.recoverLibrary();
     return {documents:this.list(),folders:this.folders()};
+  }
+  libraryRelationships() {
+    return this.withIndex(()=>{
+      const {documentsById,childrenById}=this.archiveIndex();
+      const chapters=[...documentsById.keys()].filter(id=>documentsById.get(id)?.kind!=='reply').sort();
+      const successors=new Map<string,string[]>();
+      const previous=new Map<string,string>();
+      for (const id of chapters) {
+        const predecessor=this.sequenceIds(id).previousId;
+        if (!predecessor) continue;
+        previous.set(id,predecessor);
+        const siblings=successors.get(predecessor) ?? [];
+        siblings.push(id);
+        successors.set(predecessor,siblings);
+      }
+      const groups:{rows:{id:string;title:string;depth:number}[];related:boolean}[]=[];
+      const seen=new Set<string>();
+      for (const start of [...chapters.filter(id=>!previous.has(id)),...chapters]) {
+        if (seen.has(start)) continue;
+        const rows:typeof groups[number]['rows']=[];
+        let chapterCount=0;
+        const queue=[{id:start,depth:0}];
+        while (queue.length) {
+          const {id,depth}=queue.pop()!;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          const meta=documentsById.get(id);
+          const omitted=meta?.archived===true;
+          if (depth===0) {
+            chapterCount++;
+            for (const next of [...(successors.get(id) ?? [])].reverse()) queue.push({id:next,depth:0});
+          }
+          if (omitted) continue;
+          let title:string;
+          try { title=this.documentTitle(meta,this.source(id).markdown); }
+          catch { continue; }
+          rows.push({id,title,depth});
+          for (const child of [...(childrenById.get(id) ?? [])].sort().reverse()) queue.push({id:child,depth:depth+1});
+        }
+        if (rows.length) groups.push({rows,related:chapterCount>1 || rows.length>1});
+      }
+      return {groups};
+    });
   }
   createFolder(name: unknown) {
     return this.manageFolder({op:'create',name});
@@ -648,7 +802,8 @@ export class ReaderStore {
       if (progress?.version !== 2 || progress.documentHash !== documentHash || !progress.blocks) return 0;
       let read = 0;
       let total = 0;
-      for (const block of Object.values(progress.blocks)) {
+      for (const id of progress.bodyBlockIds ?? Object.keys(progress.blocks)) {
+        const block=progress.blocks[id];
         if (!Number.isInteger(block.textLength) || block.textLength <= 0 || !Array.isArray(block.readRanges)) return 0;
         total += block.textLength;
         let previousEnd = 0;

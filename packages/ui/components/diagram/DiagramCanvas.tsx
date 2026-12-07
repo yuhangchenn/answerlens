@@ -127,6 +127,7 @@ export function DiagramCanvas({
   wheelZoom = 'always',
   fitMaxScale,
   controlsReserve,
+  zoomActions,
 }: {
   /** The last good render's sanitized svg root, or null before the first. */
   svgNode: SVGSVGElement | null;
@@ -147,6 +148,7 @@ export function DiagramCanvas({
   /** The overlay layer, given the live viewport and host. */
   overlay: (handle: DiagramCanvasHandle) => ReactNode;
   children?: ReactNode;
+  zoomActions?: ReactNode;
   /** Take the keyboard on mount so `+`, `-`, `0` and Escape work at once
    * (a popout). Off in the document flow, where it would steal the focus
    * from the reader. */
@@ -550,10 +552,11 @@ export function DiagramCanvas({
         data-print-hide=""
         data-diagram-control=""
         data-diagram-zoom-strip=""
-        className="absolute bottom-3 right-3 z-10 flex items-center gap-0.5 rounded-md border border-border bg-card/85 p-0.5 backdrop-blur max-md:bottom-4 max-md:left-4 max-md:right-auto"
+        className={`absolute bottom-3 right-3 z-10 flex items-center gap-0.5 rounded-md border border-border bg-card/85 p-0.5 backdrop-blur ${zoomActions ? 'max-w-[calc(100%-1.5rem)] flex-wrap justify-end' : 'max-md:bottom-4 max-md:left-4 max-md:right-auto'}`}
         role="group"
-        aria-label="Zoom"
+        aria-label={zoomActions ? "Diagram controls" : "Zoom"}
       >
+        {zoomActions}
         <Button
           type="button"
           variant="ghost"

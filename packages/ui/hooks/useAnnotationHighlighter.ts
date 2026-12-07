@@ -1161,13 +1161,13 @@ export function useAnnotationHighlighter({
    * when it is gone; a tie goes to the later copy, as text inserted above a
    * comment pushes its words down). With no block to go by, the first copy.
    */
-  const findTextInDOM = useCallback((searchText: string, blockId?: string): Range | null => {
+  const findTextInDOM = useCallback((searchText: string, blockId?: string, mixedMath = false): Range | null => {
     if (!containerRef.current) return null;
 
     // Search for an exact substring match inside `root`'s text tree.
     // Falls back to a multi-text-node walk when the match spans siblings.
     // `all`: every copy (up to 100), not only the first.
-    const searchOnce = (needle: string, root: Element, all = false): Range[] => {
+    const searchOnce = (needle: string, root: Element, all = false, compact = false): Range[] => {
       if (!needle) return [];
 
       const walker = document.createTreeWalker(
@@ -1231,12 +1231,13 @@ export function useAnnotationHighlighter({
         let inWhitespace = false;
 
         for (let i = 0; i < text.length; i++) {
-          if (boundaries?.has(i) && !inWhitespace && normalized.length > 0) {
+          if (!compact && boundaries?.has(i) && !inWhitespace && normalized.length > 0) {
             normalized += ' ';
             map.push(i);
             inWhitespace = true;
           }
           const ch = text[i];
+          if (compact && /[\s\u200b]/.test(ch)) continue;
           if (/\s/.test(ch)) {
             if (!inWhitespace) {
               normalized += ' ';
@@ -1352,6 +1353,12 @@ export function useAnnotationHighlighter({
         }
       }
       return best;
+    }
+    // Selection text can insert spaces inside a KaTeX formula's visual boxes.
+    // Relax that comparison only for mixed-math quotes starting in their saved block.
+    if (mixedMath && stored) {
+      return searchOnce(searchText, container, true, true)
+        .find(range => blockElementOf(range.startContainer) === stored) ?? null;
     }
     return null;
   }, []);
@@ -1700,7 +1707,7 @@ export function useAnnotationHighlighter({
         } catch {}
       }
 
-      const range = findTextInDOM(ann.originalText, ann.blockId || undefined);
+      const range = findTextInDOM(ann.originalText, ann.blockId || undefined, paintedMath && Boolean(ann.mathTargets?.length));
       if (!range) {
         if (rejectedRestoreText !== null) {
           onRestoreMismatchRef.current?.(ann, rejectedRestoreText);
@@ -1775,6 +1782,7 @@ export function useAnnotationHighlighter({
         if (!paintedMath) noteAnchor(ann, textNodes[0].node, true);
 
         textNodes.reverse().forEach(({ node, start, end }) => {
+          if (node.parentElement?.closest('[data-math-annotation]')?.getAttribute('data-bind-id') === ann.id) return;
           try {
             const nodeRange = document.createRange();
             nodeRange.setStart(node, start);

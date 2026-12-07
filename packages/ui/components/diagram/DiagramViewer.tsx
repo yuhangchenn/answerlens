@@ -125,6 +125,7 @@ export interface DiagramViewerProps {
    * of the drawing at rest (`fitInHost`; an inline diagram, whose box is no
    * taller than the drawing). Absent: nothing changes. */
   readonly controlsReserve?: ControlsReserve;
+  readonly zoomActions?: ReactNode;
   /** Opt-in: a comment being written that the host kept, put back (see
    * `DiagramReopenRequest`): the composer opens at its part once the diagram
    * is drawn, holding its words. Absent: nothing changes. */
@@ -168,6 +169,7 @@ export function DiagramViewer({
   wheelZoom,
   fitAtMostNaturalSize,
   controlsReserve,
+  zoomActions,
   reopenComment,
 }: DiagramViewerProps) {
   const finder = diagramFinder(kind);
@@ -377,6 +379,7 @@ export function DiagramViewer({
                     : 'Nothing to render yet.'}
               </div>
             )}
+            {zoomActions && <div className="flex flex-wrap justify-end gap-0.5" data-print-hide="">{zoomActions}</div>}
           </div>
         ) : (
           <DiagramCanvas
@@ -394,6 +397,7 @@ export function DiagramViewer({
             wheelZoom={wheelZoom}
             fitMaxScale={fitAtMostNaturalSize && render.svgNode !== null ? inlineFitMaxScale(render.svgNode) : undefined}
             controlsReserve={controlsReserve}
+            zoomActions={zoomActions}
           >
             {render.error !== null && (
               <div
