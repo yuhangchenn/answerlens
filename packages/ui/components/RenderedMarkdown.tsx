@@ -42,6 +42,8 @@ export interface RenderedMarkdownProps {
   responsiveImages?: boolean;
   /** Optional host rendering for paragraphs; the fallback keeps the standard renderer. */
   renderParagraph?: (block: Block, fallback: React.ReactNode) => React.ReactNode;
+  /** Optional host rendering for fenced code blocks. */
+  renderCodeBlock?: (block: Block, fallback: React.ReactNode) => React.ReactNode;
   /**
    * Optional: give headings slug ids (Viewer's slugger, GitHub dedup), so a
    * host can scroll to `#section` links. Absent/false, headings carry no id.
@@ -68,6 +70,7 @@ export const RenderedMarkdown: React.FC<RenderedMarkdownProps> = ({
   preserveVideos = false,
   responsiveImages = false,
   renderParagraph,
+  renderCodeBlock,
   headingAnchors = false,
   softLineBreaks = false,
 }) => {
@@ -81,6 +84,7 @@ export const RenderedMarkdown: React.FC<RenderedMarkdownProps> = ({
   const cb = { onImageClick, onOpenLinkedDoc, onOpenCodeFile, githubRepo, repoHost };
   const renderBlock = (block: Block) => {
     const fallback = <BlockRenderer block={block} headingAnchorId={headingSlugMap?.get(block.id)} {...cb} />;
+    if (block.type === 'code' && renderCodeBlock) return renderCodeBlock(block, fallback);
     return block.type === 'paragraph' && renderParagraph ? renderParagraph(block, fallback) : fallback;
   };
 

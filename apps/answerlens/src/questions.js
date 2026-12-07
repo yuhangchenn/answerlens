@@ -32,10 +32,11 @@ function questionQuote(annotation, markdown = '', blocks = []) {
 }
 
 
+const standardDetailLevel = 2;
 const answerDetailLevels = [
   {label: '极简', instruction: '每问用一两句话直接给出结论，只保留不可缺少的理由。'},
   {label: '简要', instruction: '每问给出结论和关键理由，略去次要细节，只在必要时列出核心公式。'},
-  {label: '标准', instruction: '逐条解释；涉及公式时，请说明符号、推导步骤和直观含义。'},
+  {label: '标准', instruction: ''},
   {label: '详细', instruction: '每问解释背景和关键推导步骤，说明假设，并在有帮助时补一个例子。'},
   {label: '深入', instruction: '每问给出完整推导，解释各步依据和适用条件，并讨论有助于理解的例子或边界情况。'},
 ];
@@ -43,12 +44,12 @@ const answerDetailLevels = [
 const englishDetail = [
   'Give the conclusion in one or two sentences per question, with only the essential reasoning.',
   'Give the conclusion and key reasons. Include core equations only where needed.',
-  'Explain each answer. For equations, explain the symbols, derivation, and intuition.',
+  '',
   'Explain the background, assumptions, and key steps. Add an example when helpful.',
   'Give the full derivation and explain the justification and conditions for each step. Discuss helpful examples or edge cases.',
 ];
 
-  function formatQuestions(snapshot, markdown = '', blocks = [], documentId = '', detail = 2, replyLanguage = 'zh-CN', interfaceLanguage = 'zh-CN') {
+  function formatQuestions(snapshot, markdown = '', blocks = [], documentId = '', detail = standardDetailLevel, replyLanguage = 'zh-CN', interfaceLanguage = 'zh-CN', customInstruction = '') {
     const english = interfaceLanguage === 'en';
     const notes=[],seen=new Set();
     for (const annotation of [...(Array.isArray(snapshot?.annotations) ? snapshot.annotations : []),
@@ -72,14 +73,19 @@ const englishDetail = [
     const replyInstruction = english
       ? (replyLanguage === 'en' ? 'Please answer every question in English.' : 'Please answer every question in Simplified Chinese.')
       : (replyLanguage === 'en' ? '请用英文回答每道问题。' : '请用中文回答每道问题。');
-    const detailInstruction = english
-      ? 'Level of detail: ' + (englishDetail[detail] ?? englishDetail[2])
-      : '回答详略：' + (answerDetailLevels[detail] ?? answerDetailLevels[2]).instruction;
+    const instruction = detail === standardDetailLevel ? '' :
+      customInstruction.trim() || defaultDetailInstruction(detail, interfaceLanguage);
+    const detailInstruction = instruction ? [(english ? 'Level of detail: ' : '回答详略：') + instruction] : [];
     const format = english
       ? 'Return Markdown. Start each answer with a level-two heading such as ## [AL:document-id:question-id] Short title. Copy the matching [AL:…] marker exactly and use it once. Use level-three or deeper headings within an answer. Preserve equations and code blocks. Do not wrap the entire reply in a code fence.'
       : '请直接输出 Markdown。每道回答使用二级标题，格式为「## [AL:原文ID:疑问ID] 简短题目」，逐字照抄对应疑问的完整 [AL:…] 标记，每个标记只出现一次。正文中的小标题使用三级或更深的标题，保留 Markdown 公式和代码块。不要把整篇回答放进代码块。';
     return {count:notes.length,text:notes.length ?
-      [intro, replyInstruction, detailInstruction, ...(documentId ? [format] : []), notes.join('\n\n---\n\n')].join('\n\n') : ''};
+      [intro, replyInstruction, ...detailInstruction, ...(documentId ? [format] : []), notes.join('\n\n---\n\n')].join('\n\n') : ''};
   }
 
-export {answerDetailLevels, formatQuestions, questionQuote};
+function defaultDetailInstruction(level, language) {
+  return language === 'en' ? englishDetail[level] ?? englishDetail[standardDetailLevel] :
+    (answerDetailLevels[level] ?? answerDetailLevels[standardDetailLevel]).instruction;
+}
+
+export {standardDetailLevel, defaultDetailInstruction, answerDetailLevels, formatQuestions, questionQuote};

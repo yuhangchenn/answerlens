@@ -9,17 +9,20 @@ type Props = {
   doc: {id: string; documentHash: string};
   documents: {id: string; title: string}[];
   questions: {id: string; text?: string}[];
+  questionId?: string;
   onSaved: (replies: any[]) => void;
   onClose: () => void;
 };
 
-export function ReplyImport({t, doc, documents, questions, onSaved, onClose}: Props) {
+export function ReplyImport({t, doc, documents, questions, questionId, onSaved, onClose}: Props) {
   const [text, setText] = useState('');
   const [sourceId, setSourceId] = useState('');
   const [draft, setDraft] = useState<DraftReply[]>([]);
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
-  const selected = draft.filter(reply => reply.questionId);
+  const selected = questionId
+    ? (text.trim() ? [{questionId, title: '', body: text.trim()}] : [])
+    : draft.filter(reply => reply.questionId);
   function matchReplies(markdown: string) {
     const sections = markdown.trim() ? splitReplies(markdown, doc.id, questions.map(question => question.id)) : [];
     setDraft(sections);
@@ -38,7 +41,7 @@ export function ReplyImport({t, doc, documents, questions, onSaved, onClose}: Pr
     setStatus('正在载入回复…');
     try {
       const source = await api('/documents/' + encodeURIComponent(nextSourceId));
-      matchReplies(source.markdown);
+      matchReplies(source.notation ? source.markdown+'\n\n### Notation Table\n'+source.notation : source.markdown);
     } catch (error) {
       setStatus((error as Error).message);
     } finally {
@@ -61,17 +64,17 @@ export function ReplyImport({t, doc, documents, questions, onSaved, onClose}: Pr
     }
   }
 
-  return <section className="composer reply-import" aria-label={t("导入回复")}>
-    <label htmlFor="reply-source">{t("回复来源")}</label>
+  return <section className="composer reply-import" aria-label={t(questionId ? "添加回答" : "导入回复")}>
+    {!questionId && <><label htmlFor="reply-source">{t("回复来源")}</label>
     <select id="reply-source" value={sourceId} disabled={busy} onChange={event=>changeSource(event.currentTarget.value)}>
       <option value="">{t("粘贴 ChatGPT 回复")}</option>
       {documents.filter(item=>item.id!==doc.id).map(item=><option key={item.id} value={item.id}>{item.title}</option>)}
-    </select>
-    {!sourceId && <textarea aria-label={t("ChatGPT 回复 Markdown")} value={text} disabled={busy} onChange={event=>{
+    </select></>}
+    {!sourceId && <textarea aria-label={t(questionId ? "回答内容" : "ChatGPT 回复 Markdown")} value={text} disabled={busy} onChange={event=>{
       const markdown = event.currentTarget.value;
       setText(markdown);
-      matchReplies(markdown);
-    }} placeholder={t("粘贴 ChatGPT 回复的 Markdown")}/>}
+      if (!questionId) matchReplies(markdown);
+    }} placeholder={t(questionId ? "输入或粘贴回答（支持 Markdown）" : "粘贴 ChatGPT 回复的 Markdown")}/>}
     <div className="line">
       <button disabled={busy} onClick={onClose}>{t("取消")}</button>
     </div>
@@ -86,6 +89,6 @@ export function ReplyImport({t, doc, documents, questions, onSaved, onClose}: Pr
         {questions.map(question=><option key={question.id} value={question.id}>{question.text}</option>)}
       </select>
     </section>)}
-    {draft.length > 0 && <button className="primary" disabled={busy || !selected.length} onClick={save}>{t("保存回复")} ({selected.length})</button>}
+    {(questionId || draft.length > 0) && <button className="primary" disabled={busy || !selected.length} onClick={save}>{questionId ? t("保存回答") : t("保存回复") + " (" + selected.length + ")"}</button>}
   </section>;
 }

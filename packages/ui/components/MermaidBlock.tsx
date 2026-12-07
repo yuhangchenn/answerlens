@@ -23,6 +23,7 @@ export const MermaidBlock = React.memo(
     prev.onSelectAnnotation === next.onSelectAnnotation &&
     prev.onAddAnnotation === next.onAddAnnotation &&
     prev.readOnly === next.readOnly &&
+    prev.inlineZoomActions === next.inlineZoomActions &&
     prev.sourceOnError === next.sourceOnError &&
     prev.onRestoreReport === next.onRestoreReport &&
     prev.reopenComment === next.reopenComment &&

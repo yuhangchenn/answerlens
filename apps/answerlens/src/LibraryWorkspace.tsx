@@ -1,10 +1,12 @@
+import {LibraryRelationships} from './LibraryRelationships';
 import {useEffect, useState, type DragEvent} from 'react';
 import {LibraryList, type LibraryData, type LibraryFolder} from './LibraryList';
 import {api} from './api';
 import type {Translate} from './i18n';
 
-const views = {all:'全部文档',recent:'最近阅读',unfiled:'未分类',archived:'已归档'} as const;
+const views = {all:'全部文档',recent:'最近阅读',relationships:'按关系查看',unfiled:'未分类',archived:'已归档'} as const;
 const entityType = 'application/x-answerlens-folder';
+const testApp = import.meta.env?.VITE_ANSWERLENS_TEST === '1';
 const documentType = 'application/x-answerlens-documents';
 
 export function LibraryWorkspace({t, documents, folders, onChange}: LibraryData & {t:Translate;onChange:(data:LibraryData)=>void}) {
@@ -21,6 +23,8 @@ export function LibraryWorkspace({t, documents, folders, onChange}: LibraryData 
   const [moving,setMoving] = useState('');
   const [error,setError] = useState('');
   const [busy,setBusy] = useState(false);
+  const [importing,setImporting] = useState(false);
+  const [importError,setImportError] = useState('');
   const [paste,setPaste] = useState('');
   const [title,setTitle] = useState<string|null>(null);
   const [destination,setDestination] = useState<string|null>(null);
@@ -158,7 +162,7 @@ export function LibraryWorkspace({t, documents, folders, onChange}: LibraryData 
       {tree(null)}
     </nav>
     <section className="library-results">
-      <header><h1>{folder ? path(folder) : t(views[active as keyof typeof views])}</h1><small>{visible.length} {t('文档')}</small>
+      <header><h1>{folder ? path(folder) : t(views[active as keyof typeof views])}</h1>{active!=='relationships' && <small>{visible.length} {t('文档')}</small>}
         <select aria-label={t('排序')} value={sort} onChange={event=>{setSort(event.target.value);setSelected([]);setAnchor('');}}>
           <option value="recent">{t('最近阅读')}</option><option value="created">{t('导入时间')}</option><option value="title">{t('文档标题')}</option>
         </select>
@@ -175,21 +179,31 @@ export function LibraryWorkspace({t, documents, folders, onChange}: LibraryData 
         <button disabled={busy} onClick={()=>void batch(visibleSelection,{op:'archive',archived:!archived})}>{t(archived?'恢复到阅读库':'归档')}</button>
         <button onClick={()=>{setSelected([]);setAnchor('');}}>{t('取消')}</button>
       </div>}
-      <LibraryList t={t} sequenceDocuments={documents} documents={visible} folders={folders} currentId="" onChange={onChange}
+      {active==='relationships' ? <LibraryRelationships t={t} documents={visible}/> : <LibraryList t={t} sequenceDocuments={documents} documents={visible} folders={folders} currentId="" onChange={onChange}
         desktop={{selected:visibleSelection,archived,select:(id,range)=>{
           const first=visible.findIndex(item=>item.id===anchor), last=visible.findIndex(item=>item.id===id);
           if(range && first>=0) setSelected(visible.slice(Math.min(first,last),Math.max(first,last)+1).map(item=>item.id));
           else {setSelected(old=>old.includes(id)?old.filter(value=>value!==id):[...old,id]);setAnchor(id);}
-        }}}/>
+        }}}/>}
       <form className="library-import" onSubmit={async event=>{
         event.preventDefault();
-        if (busy || !paste.trim()) return;
-        setBusy(true);setError('');
+        if (busy || importing || !paste.trim()) return;
+        if (testApp) {setImporting(true);setImportError('');}
+        else {setBusy(true);setError('');}
+        const signal = testApp ? AbortSignal.timeout(12_000) : undefined;
         try {
-          const value=await api('/register',{kind:'text',input:paste,title:(title ?? markdownTitle).trim(),folderId:(destination ?? folder?.id) || null});
+          const value=await api('/register',{kind:'text',input:paste,title:(title ?? markdownTitle).trim(),folderId:(destination ?? folder?.id) || null},signal);
           location.href='/reader/'+encodeURIComponent(value.id);
-        } catch(error) {setError((error as Error).message);}
-        finally {setBusy(false);}
+        } catch(error) {
+          const message = signal?.aborted
+            ? '导入超时。请先在「全部文档」确认是否已保存，再重试。'
+            : (error as Error).message;
+          if (testApp) setImportError(message);
+          else setError(message);
+        } finally {
+          if (testApp) setImporting(false);
+          else setBusy(false);
+        }
       }}>
         <h2>{t('导入 Markdown')}</h2>
         <textarea aria-label={t('粘贴 Markdown 回答')} placeholder={t('在这里粘贴回答…')} value={paste} onChange={event=>setPaste(event.target.value)}/>
@@ -199,7 +213,10 @@ export function LibraryWorkspace({t, documents, folders, onChange}: LibraryData 
             <option value="">{t('未分类')}</option>{folders.map(item=><option key={item.id} value={item.id}>{path(item)}</option>)}
           </select></label>
         </>}
-        <button className="primary" disabled={busy || !paste.trim()}>{t('开始阅读')}</button>
+        <button type="submit" className="primary" disabled={busy || importing || !paste.trim()}>
+          {t(importing ? '正在导入…' : '开始阅读')}
+        </button>
+        {importError && <p role="alert">{t(importError)}</p>}
       </form>
     </section>
   </main>;

@@ -353,3 +353,40 @@ describe('useAnnotationHighlighter math annotations', () => {
     host.remove();
   });
 });
+
+test.skipIf(!hasDom)('restores prose around inline math when the saved selection contains visual spacing', async () => {
+  const host=document.createElement('div');
+  document.body.appendChild(host);
+  const root=createRoot(host);
+  const annotation:Annotation={
+    id:'mixed-restore',type:AnnotationType.COMMENT,blockId:'block-1',startOffset:0,endOffset:61,
+    originalText:'Bounds:\nr\u200b (t) increases\ns (t) decreases\nSo they converge.',
+    createdA:0,text:'Why?',mathTargets:[
+      {blockId:'block-2',tex:'r(t)',displayMode:false},
+      {blockId:'block-3',tex:'s(t)',displayMode:false},
+    ],
+  };
+  function Document() {
+    const containerRef=useRef<HTMLDivElement>(null);
+    const {applyAnnotations}=useAnnotationHighlighter({containerRef,annotations:[annotation],selectedAnnotationId:null,mode:'comment',verifyRestoredContent:true});
+    React.useEffect(()=>{ applyAnnotations([annotation]); },[applyAnnotations]);
+    return <div ref={containerRef}>
+      <p data-block-id="block-1">Bounds:</p>
+      <ul>
+        <li data-block-id="block-2"><span className="math-annotatable" data-math-tex="r(t)" data-math-display="false">r(t)</span> increases</li>
+        <li data-block-id="block-3"><span className="math-annotatable" data-math-tex="s(t)" data-math-display="false">s(t)</span> decreases</li>
+      </ul>
+      <p data-block-id="block-4">So they converge.</p>
+      <p>Unrelated</p>
+    </div>;
+  }
+  try {
+    await act(async()=>{root.render(<Document/>);});
+    expect([...host.querySelectorAll('mark[data-bind-id="mixed-restore"]')].map(mark=>mark.textContent?.trim()))
+      .toEqual(['Bounds:','increases','decreases','So they converge.']);
+    expect(host.querySelectorAll('[data-math-annotation][data-bind-id="mixed-restore"]')).toHaveLength(2);
+  } finally {
+    await act(async()=>root.unmount());
+    host.remove();
+  }
+});
