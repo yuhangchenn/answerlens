@@ -13,7 +13,7 @@
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20241218.0",
     "@plannotator/core": "workspace:*",
-    "typescript": "~5.8.2",
-    "wrangler": "^4.151.2"
+    "typescript": "~7.1.2",
+    "wrangler": "^4.176.1"
   }
 }
